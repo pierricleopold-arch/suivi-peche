@@ -1,0 +1,113 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { AppState, Pressable, StyleSheet, Text, View } from 'react-native';
+import { StatusBar } from 'expo-status-bar';
+import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import { COLORS } from './src/config';
+import { supabase } from './src/supabase';
+import { syncAll } from './src/sync';
+import RecordScreen from './src/screens/RecordScreen';
+import TripsScreen from './src/screens/TripsScreen';
+import WaypointsScreen from './src/screens/WaypointsScreen';
+import AccountScreen from './src/screens/AccountScreen';
+
+type Tab = 'map' | 'trips' | 'points' | 'account';
+const TABS: { key: Tab; label: string; icon: string }[] = [
+  { key: 'map', label: 'Carte', icon: '🧭' },
+  { key: 'trips', label: 'Sorties', icon: '〰️' },
+  { key: 'points', label: 'Points', icon: '📍' },
+  { key: 'account', label: 'Compte', icon: '☁️' },
+];
+
+export default function App() {
+  const [tab, setTab] = useState<Tab>('map');
+  const [viewTripId, setViewTripId] = useState<string | null>(null);
+  const [focus, setFocus] = useState<{ lat: number; lon: number; key: number } | null>(null);
+  const [dataVersion, setDataVersion] = useState(0);
+  const bump = useCallback(() => setDataVersion((v) => v + 1), []);
+
+  // Synchro silencieuse à l'ouverture et à chaque retour au premier plan
+  useEffect(() => {
+    const run = () => syncAll().then((r) => r.sent > 0 && bump()).catch(() => undefined);
+    run();
+    const sub = AppState.addEventListener('change', (s) => {
+      if (s === 'active') {
+        supabase?.auth.startAutoRefresh();
+        run();
+      } else {
+        supabase?.auth.stopAutoRefresh();
+      }
+    });
+    return () => sub.remove();
+  }, [bump]);
+
+  return (
+    <SafeAreaProvider>
+      <StatusBar style="dark" />
+      <SafeAreaView style={styles.root} edges={['top', 'left', 'right']}>
+        {tab !== 'map' && (
+          <View style={styles.header}>
+            <Text style={styles.headerText}>{TABS.find((t) => t.key === tab)?.label}</Text>
+          </View>
+        )}
+        <View style={styles.body}>
+          {/* La carte reste montée en permanence pour ne pas la recharger */}
+          <View style={[styles.screen, tab !== 'map' && styles.hidden]} pointerEvents={tab === 'map' ? 'auto' : 'none'}>
+            <RecordScreen
+              viewTripId={viewTripId}
+              onClearView={() => setViewTripId(null)}
+              focus={focus}
+              dataVersion={dataVersion}
+              onDataChanged={bump}
+            />
+          </View>
+          {tab === 'trips' && (
+            <TripsScreen
+              dataVersion={dataVersion}
+              onDataChanged={bump}
+              onView={(id) => {
+                setViewTripId(id);
+                setTab('map');
+              }}
+            />
+          )}
+          {tab === 'points' && (
+            <WaypointsScreen
+              dataVersion={dataVersion}
+              onDataChanged={bump}
+              onShowOnMap={(lat, lon) => {
+                setFocus({ lat, lon, key: Date.now() });
+                setTab('map');
+              }}
+            />
+          )}
+          {tab === 'account' && <AccountScreen dataVersion={dataVersion} onDataChanged={bump} />}
+        </View>
+      </SafeAreaView>
+      <SafeAreaView edges={['bottom']} style={styles.tabBarWrap}>
+        <View style={styles.tabBar}>
+          {TABS.map((t) => (
+            <Pressable key={t.key} style={styles.tab} onPress={() => setTab(t.key)}>
+              <Text style={styles.tabIcon}>{t.icon}</Text>
+              <Text style={[styles.tabLabel, tab === t.key && styles.tabLabelOn]}>{t.label}</Text>
+            </Pressable>
+          ))}
+        </View>
+      </SafeAreaView>
+    </SafeAreaProvider>
+  );
+}
+
+const styles = StyleSheet.create({
+  root: { flex: 1, backgroundColor: COLORS.bg },
+  header: { paddingHorizontal: 16, paddingVertical: 12, backgroundColor: COLORS.navy },
+  headerText: { color: '#fff', fontSize: 20, fontWeight: '800' },
+  body: { flex: 1 },
+  screen: { ...StyleSheet.absoluteFill },
+  hidden: { opacity: 0, zIndex: -1 },
+  tabBarWrap: { backgroundColor: '#fff', borderTopWidth: 1, borderTopColor: COLORS.border },
+  tabBar: { flexDirection: 'row', height: 60 },
+  tab: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  tabIcon: { fontSize: 20 },
+  tabLabel: { fontSize: 12, color: COLORS.muted, marginTop: 2, fontWeight: '600' },
+  tabLabelOn: { color: COLORS.navy, fontWeight: '800' },
+});

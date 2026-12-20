@@ -1,0 +1,57 @@
+{
+  "expo": {
+    "name": "Suivi pêche",
+    "slug": "suivi-peche",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "com.pierricleopold.suivipeche",
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false
+      }
+    },
+    "android": {
+      "package": "com.pierricleopold.suivipeche",
+      "adaptiveIcon": {
+        "backgroundColor": "#0B3C5D",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false,
+      "permissions": [
+        "android.permission.ACCESS_COARSE_LOCATION",
+        "android.permission.ACCESS_FINE_LOCATION",
+        "android.permission.ACCESS_BACKGROUND_LOCATION",
+        "android.permission.RECEIVE_BOOT_COMPLETED",
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.FOREGROUND_SERVICE_LOCATION",
+        "android.permission.POST_NOTIFICATIONS"
+      ]
+    },
+    "plugins": [
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Suivi pêche utilise ta position pour afficher le bateau sur la carte et marquer tes points.",
+          "locationAlwaysAndWhenInUsePermission": "Suivi pêche enregistre la trace de ta sortie même quand le téléphone est verrouillé. Choisis « Toujours » pour ne pas perdre de points.",
+          "locationAlwaysPermission": "Suivi pêche enregistre la trace de ta sortie même quand le téléphone est verrouillé.",
+          "motionUsagePermission": false,
+          "isIosBackgroundLocationEnabled": true,
+          "isAndroidBackgroundLocationEnabled": true,
+          "isAndroidForegroundServiceEnabled": true
+        }
+      ],
+      "expo-sqlite",
+      "expo-dev-client"
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "bf13fa22-1704-4ae3-8cff-8fd12ccbf07f"
+      }
+    }
+  }
+}
