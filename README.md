@@ -1,4 +1,56 @@
-# Suivi pêche (prototype v0.1)
+# Suivi pêche (prototype v0.2)
+
+## Mettre à jour depuis la v0.1 (à faire dans cet ordre)
+
+1. **Base de données** : Supabase → **SQL Editor** → nouvelle requête → colle tout `supabase/v02.sql` → **Run**.
+   Le résultat doit afficher « Mise à jour v0.2 OK ». Ce script ajoute les pseudos, les espèces, les prises, les photos et le partage
+   multiple. Il ne touche pas aux sorties déjà enregistrées.
+2. **« Confirm email » doit être désactivé** (Authentication → Sign In / Providers → Email). C'est maintenant **obligatoire** :
+   les comptes par numéro de téléphone ne peuvent pas confirmer d'e-mail.
+3. **Fichiers** : remplace ton dossier `C:\dev\suivi-peche` par celui de cette version. `mobile/.env` et `docs/config.js` sont
+   déjà remplis avec ton projet (adresse, clé publishable et `EXPO_PUBLIC_ACCOUNT_EMAIL`, voir plus bas).
+4. **Appli** : dans `C:\dev\suivi-peche\mobile`, avec cmd :
+   ```
+   npm install --fetch-retries=5
+   set EAS_NO_VCS=1
+   npx eas-cli@latest build --platform android --profile preview
+   ```
+   Installe le nouvel APK **par-dessus** l'ancien : les sorties déjà sur le téléphone sont conservées.
+5. **Site** : GitHub Desktop → Commit → **Push origin** (ou `npx serve docs` en local).
+6. **Comptes dans l'appli** : onglet Compte → **Créer un compte** avec pseudo + numéro + mot de passe. Pour l'ancien compte de test
+   créé avec un e-mail : « Ancien compte avec e-mail ? », puis l'appli demande de choisir un pseudo et un numéro.
+
+### Comment marchent les comptes par numéro (sans SMS)
+Supabase a besoin d'une adresse e-mail pour chaque compte. L'appli fabrique donc une adresse « + » à partir de
+`EXPO_PUBLIC_ACCOUNT_EMAIL` (dans `mobile/.env`). Exemple : le numéro 06 12 34 56 78 donne `pierric.leopold+tel0612345678@gmail.com`.
+- Aucun e-mail n'est envoyé, tant que « Confirm email » reste désactivé.
+- L'utilisateur ne voit jamais cette adresse : il tape seulement son numéro et son mot de passe.
+- ⚠️ Choisis cette adresse **avant** de créer les premiers comptes par numéro. Si tu la changes ensuite, ces comptes ne
+  pourront plus se connecter. Tu peux utiliser une adresse Gmail créée exprès plutôt que la tienne.
+
+### Nouveautés v0.2
+- **GPS « batterie maximale »** : le téléphone lit la position au plus toutes les 15 s. L'appli ne **garde un point qu'à chaque
+  changement de direction**, plus un point au moins toutes les 3 min en pêche et toutes les 5 min en route. Résultat : très
+  peu de points en ligne droite.
+- **Points GPS visibles** sur la trace (appli et site) : touche un point pour voir **l'heure et la vitesse**.
+- **Le plus loin** : distance maximale depuis le point de départ, avec l'heure. Elle apparaît dans le récap et en ★ sur la carte.
+- **Fiche de sortie** (appli) : à la fin d'une sortie, ou en touchant une sortie dans la liste. On y trouve le récap, les **prises**
+  par espèce (nombre au pavé numérique, poids en kg) et les **photos** (appareil photo ou galerie).
+- **Espèces** : la liste est commune à tous. Tu la gères depuis le site, onglet Espèces (ajouter, renommer, masquer, réordonner).
+  Au départ : thon, bonite, wahoo, marlin.
+- **Comptes** : numéro + pseudo + mot de passe. Le partage se fait en cherchant un **pseudo ou un numéro**, avec **plusieurs
+  sorties ou points d'un coup** (« Sélectionner pour partager »).
+- **Sorties partagées visibles dans l'appli**, en violet, avec leurs prises et leurs photos. Une copie est gardée pour la mer.
+- **Boutons ✕** sur toutes les fenêtres. Toucher le fond ou glisser ferme le clavier, et un bouton **OK** apparaît au-dessus
+  du pavé numérique sur iPhone.
+- **Site administrateur** :
+  - filtres par **membre**, par **dates** et par **espèce** ;
+  - pseudos sur chaque sortie ;
+  - fiche avec ✕ (ou la touche Échap), prises, photos (clic pour agrandir) et point le plus loin ;
+  - onglets **Membres** (avec les numéros) et **Espèces**.
+- **Vitesse max en pêche réglable** (8 nd par défaut, pour la traîne au large) : dans l'appli (Compte → Réglages) et en haut du site.
+
+---
 
 Ce prototype contient une appli téléphone (iPhone et Android) qui enregistre la trace GPS de la sortie en arrière-plan, et un site pour revoir et analyser les traces sur ordinateur.
 
@@ -8,9 +60,9 @@ Ce prototype contient une appli téléphone (iPhone et Android) qui enregistre l
 |---|---|
 | `mobile/` | L'appli téléphone (Expo / React Native), un seul code pour iPhone et Android |
 | `docs/` | Le site de consultation sur ordinateur (le nom `docs` est imposé par GitHub Pages) |
-| `supabase/schema.sql` | La base de données en ligne et ses règles de sécurité |
+| `supabase/schema.sql` + `supabase/v02.sql` | La base de données en ligne et ses règles de sécurité (nouveau projet : lancer `schema.sql`, puis `v02.sql`, puis `admin.sql`) |
 
-## Ce que fait la v0.1
+## Ce que faisait déjà la v0.1
 
 **Appli téléphone**
 - Bouton **Démarrer / Arrêter la sortie**. La trace continue quand le téléphone est verrouillé.

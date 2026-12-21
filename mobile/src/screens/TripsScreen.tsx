@@ -1,141 +1,200 @@
-// Liste des sorties : voir sur la carte, exporter en GPX, renommer, partager, supprimer.
+// Liste des sorties : les miennes et celles qu'on m'a partagées.
+// Toucher une sortie ouvre sa fiche ; « Sélectionner » permet d'en partager plusieurs d'un coup.
 import React, { useCallback, useEffect, useState } from 'react';
-import { Alert, FlatList, Modal, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Pressable, SectionList, StyleSheet, Text, View } from 'react-native';
 import { COLORS, isCloudConfigured } from '../config';
 import * as db from '../db';
-import { computeStats, formatDateTime, formatDuration } from '../geo';
-import { exportTripGPX } from '../exporter';
+import { catchesSummary, computeStats, fmt1, formatDateTime, formatDuration, parseCatches } from '../geo';
 import { Btn } from '../components/ui';
-import ShareModal from '../components/ShareModal';
+import ShareModal, { type ShareRequest } from '../components/ShareModal';
+import type { TripRef } from '../components/TripSheet';
 
 type Props = {
-  onView: (tripId: string) => void;
+  onOpen: (t: TripRef) => void;
+  onView: (t: TripRef) => void;
   dataVersion: number;
   onDataChanged: () => void;
 };
 
-type Row = ReturnType<typeof db.listTrips>[number] & {
+type Item = {
+  id: string;
+  shared: boolean;
+  name: string;
+  started_at: number;
+  owner: string | null;
   durationMs: number;
   distanceNm: number;
-  pecheMs: number;
+  prises: string;
+  photos: number;
+  syncState: 'active' | 'online' | 'pending' | '';
 };
 
-export default function TripsScreen({ onView, dataVersion, onDataChanged }: Props) {
-  const [rows, setRows] = useState<Row[]>([]);
-  const [rename, setRename] = useState<{ id: string; name: string } | null>(null);
-  const [share, setShare] = useState<{ tripId: string; label: string } | null>(null);
-  const activeId = db.getMeta('active_trip');
+export default function TripsScreen({ onOpen, onView, dataVersion, onDataChanged }: Props) {
+  const [own, setOwn] = useState<Item[]>([]);
+  const [shared, setShared] = useState<Item[]>([]);
+  const [selecting, setSelecting] = useState(false);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [shareReq, setShareReq] = useState<ShareRequest | null>(null);
 
   const load = useCallback(() => {
-    setRows(
+    const th = db.getThresholds();
+    const activeId = db.getMeta('active_trip');
+    setOwn(
       db.listTrips().map((t) => {
-        const st = computeStats(db.getTripPoints(t.id));
-        return { ...t, durationMs: st.durationMs, distanceNm: st.distanceNm, pecheMs: st.timeByMode.PECHE };
+        const st = computeStats(db.getTripPoints(t.id), th);
+        return {
+          id: t.id,
+          shared: false,
+          name: t.name ?? 'Sortie',
+          started_at: t.started_at,
+          owner: null,
+          durationMs: st.durationMs,
+          distanceNm: st.distanceNm,
+          prises: catchesSummary(parseCatches(t.catches)),
+          photos: t.n_photos,
+          syncState: t.id === activeId ? 'active' : !isCloudConfigured ? '' : t.synced === 1 && t.n_unsynced === 0 ? 'online' : 'pending',
+        };
+      }),
+    );
+    setShared(
+      db.listSharedTrips().map((t) => {
+        const st = computeStats(db.getSharedTripPoints(t.id), th);
+        return {
+          id: t.id,
+          shared: true,
+          name: t.name ?? 'Sortie',
+          started_at: t.started_at,
+          owner: t.owner_pseudo,
+          durationMs: st.durationMs,
+          distanceNm: st.distanceNm,
+          prises: catchesSummary(parseCatches(t.catches)),
+          photos: t.n_photos,
+          syncState: '',
+        };
       }),
     );
   }, []);
 
   useEffect(load, [load, dataVersion]);
 
-  const confirmDelete = (r: Row) =>
-    Alert.alert('Supprimer cette sortie ?', `${r.name}\nLa trace sera aussi effacée en ligne.`, [
-      { text: 'Annuler', style: 'cancel' },
-      {
-        text: 'Supprimer',
-        style: 'destructive',
-        onPress: () => {
-          db.deleteTrip(r.id);
-          load();
-          onDataChanged();
-        },
-      },
-    ]);
+  const toggle = (id: string) =>
+    setSelected((s) => {
+      const n = new Set(s);
+      if (n.has(id)) n.delete(id);
+      else n.add(id);
+      return n;
+    });
+
+  const stopSelecting = () => {
+    setSelecting(false);
+    setSelected(new Set());
+  };
+
+  const sections = [{ title: `Mes sorties (${own.length})`, data: own }];
+  if (shared.length && !selecting) sections.push({ title: `Partagées avec moi (${shared.length})`, data: shared });
 
   return (
     <View style={styles.container}>
-      <FlatList
-        data={rows}
-        keyExtractor={(r) => r.id}
-        contentContainerStyle={{ padding: 12, gap: 12 }}
+      {isCloudConfigured && own.length > 0 && (
+        <View style={styles.toolbar}>
+          {selecting ? (
+            <>
+              <Btn label="Annuler" outline onPress={stopSelecting} style={styles.toolBtn} />
+              <Text style={styles.toolText}>{selected.size} sélectionnée(s)</Text>
+              <Btn
+                label={`Partager (${selected.size})`}
+                color={COLORS.sea}
+                disabled={selected.size === 0}
+                onPress={() =>
+                  setShareReq({ tripIds: [...selected], waypointIds: [], label: `${selected.size} sortie(s)` })
+                }
+                style={styles.toolBtn}
+              />
+            </>
+          ) : (
+            <Btn label="Sélectionner pour partager" outline color={COLORS.sea} onPress={() => setSelecting(true)} style={{ flex: 1 }} />
+          )}
+        </View>
+      )}
+      <SectionList
+        sections={sections}
+        keyExtractor={(r) => (r.shared ? 's' : 'o') + r.id}
+        contentContainerStyle={{ padding: 12, gap: 10 }}
+        stickySectionHeadersEnabled={false}
+        renderSectionHeader={({ section }) => <Text style={styles.section}>{section.title}</Text>}
         ListEmptyComponent={<Text style={styles.empty}>Aucune sortie pour l'instant.{'\n'}Appuie sur « Démarrer la sortie » sur la carte.</Text>}
         renderItem={({ item: r }) => {
-          const active = r.id === activeId;
-          const synced = r.synced === 1 && r.n_unsynced === 0;
+          const isSel = selected.has(r.id);
           return (
-            <View style={styles.card}>
+            <Pressable
+              onPress={() => (selecting ? !r.shared && toggle(r.id) : onOpen({ id: r.id, shared: r.shared }))}
+              onLongPress={() => {
+                if (!r.shared && isCloudConfigured) {
+                  setSelecting(true);
+                  toggle(r.id);
+                }
+              }}
+              style={({ pressed }) => [styles.card, r.shared && styles.cardShared, isSel && styles.cardSel, pressed && { opacity: 0.85 }]}
+            >
               <View style={styles.headRow}>
+                {selecting && !r.shared && (
+                  <View style={[styles.check, isSel && styles.checkOn]}>{isSel && <Text style={styles.checkMark}>✓</Text>}</View>
+                )}
                 <Text style={styles.name} numberOfLines={1}>
                   {r.name}
                 </Text>
-                <Text style={[styles.badge, { color: active ? COLORS.stop : synced ? COLORS.start : COLORS.muted }]}>
-                  {active ? '● en cours' : !isCloudConfigured ? '' : synced ? '☁︎ en ligne' : '⏳ à envoyer'}
-                </Text>
+                {r.syncState === 'active' && <Text style={[styles.badge, { color: COLORS.stop }]}>● en cours</Text>}
+                {r.syncState === 'online' && <Text style={[styles.badge, { color: COLORS.start }]}>☁︎ en ligne</Text>}
+                {r.syncState === 'pending' && <Text style={[styles.badge, { color: COLORS.muted }]}>⏳ à envoyer</Text>}
               </View>
-              <Text style={styles.meta}>{formatDateTime(r.started_at)}</Text>
               <Text style={styles.meta}>
-                {formatDuration(r.durationMs)} · {r.distanceNm.toFixed(1)} NM · pêche {formatDuration(r.pecheMs)} · {r.n_points} points
+                {formatDateTime(r.started_at)}
+                {r.owner ? `  ·  @${r.owner}` : ''}
               </Text>
-              <View style={styles.actions}>
-                <Btn label="Voir" onPress={() => onView(r.id)} style={styles.action} />
-                <Btn label="GPX" outline onPress={() => exportTripGPX(r.id).catch((e) => Alert.alert('Export', String(e)))} style={styles.action} />
-                <Btn label="Nom" outline onPress={() => setRename({ id: r.id, name: r.name ?? '' })} style={styles.action} />
-                {isCloudConfigured && (
-                  <Btn label="Partager" outline color={COLORS.sea} onPress={() => setShare({ tripId: r.id, label: r.name ?? 'Sortie' })} style={styles.action} />
-                )}
-                {!active && <Btn label="✕" outline color={COLORS.stop} onPress={() => confirmDelete(r)} style={styles.actionSmall} />}
-              </View>
-            </View>
+              <Text style={styles.meta}>
+                {formatDuration(r.durationMs)} · {fmt1(r.distanceNm)} NM{r.photos ? ` · ${r.photos} photo${r.photos > 1 ? 's' : ''}` : ''}
+              </Text>
+              {r.prises ? <Text style={styles.prises}>🐟 {r.prises}</Text> : null}
+              {!selecting && (
+                <View style={styles.actions}>
+                  <Btn label="Voir sur la carte" onPress={() => onView({ id: r.id, shared: r.shared })} style={styles.action} />
+                  <Btn label="Fiche, prises, photos" outline onPress={() => onOpen({ id: r.id, shared: r.shared })} style={styles.action} />
+                </View>
+              )}
+            </Pressable>
           );
         }}
       />
-
-      <Modal visible={!!rename} transparent animationType="fade" onRequestClose={() => setRename(null)}>
-        <View style={styles.backdrop}>
-          <View style={styles.modal}>
-            <Text style={styles.modalTitle}>Renommer la sortie</Text>
-            <TextInput
-              value={rename?.name ?? ''}
-              onChangeText={(t) => setRename((r) => (r ? { ...r, name: t } : r))}
-              style={styles.input}
-              autoFocus
-              selectTextOnFocus
-            />
-            <View style={styles.actions}>
-              <Btn label="Annuler" outline onPress={() => setRename(null)} style={{ flex: 1 }} />
-              <Btn
-                label="Enregistrer"
-                color={COLORS.start}
-                style={{ flex: 1 }}
-                onPress={() => {
-                  if (rename) db.renameTrip(rename.id, rename.name.trim() || 'Sortie');
-                  setRename(null);
-                  load();
-                  onDataChanged();
-                }}
-              />
-            </View>
-          </View>
-        </View>
-      </Modal>
-
-      <ShareModal item={share} onClose={() => setShare(null)} />
+      <ShareModal
+        request={shareReq}
+        onClose={() => {
+          setShareReq(null);
+          stopSelecting();
+        }}
+        onDone={onDataChanged}
+      />
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: COLORS.bg },
+  toolbar: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, paddingTop: 10 },
+  toolBtn: { paddingHorizontal: 12, paddingVertical: 8 },
+  toolText: { flex: 1, textAlign: 'center', fontWeight: '700', color: COLORS.text },
+  section: { fontSize: 14, fontWeight: '800', color: COLORS.muted, marginTop: 6, textTransform: 'uppercase' },
   empty: { textAlign: 'center', color: COLORS.muted, marginTop: 60, fontSize: 16, lineHeight: 24 },
   card: { backgroundColor: COLORS.card, borderRadius: 14, padding: 14, borderWidth: 1, borderColor: COLORS.border },
-  headRow: { flexDirection: 'row', alignItems: 'center' },
+  cardShared: { borderLeftWidth: 5, borderLeftColor: COLORS.shared },
+  cardSel: { borderColor: COLORS.sea, borderWidth: 2, backgroundColor: '#EEF4FF' },
+  headRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  check: { width: 24, height: 24, borderRadius: 6, borderWidth: 2, borderColor: COLORS.sea, alignItems: 'center', justifyContent: 'center' },
+  checkOn: { backgroundColor: COLORS.sea },
+  checkMark: { color: '#fff', fontWeight: '900' },
   name: { flex: 1, fontSize: 17, fontWeight: '800', color: COLORS.text },
   badge: { fontSize: 13, fontWeight: '700' },
   meta: { fontSize: 14, color: COLORS.muted, marginTop: 3 },
+  prises: { fontSize: 14, color: COLORS.text, marginTop: 5, fontWeight: '600' },
   actions: { flexDirection: 'row', gap: 8, marginTop: 12, flexWrap: 'wrap' },
   action: { paddingHorizontal: 12, paddingVertical: 8 },
-  actionSmall: { paddingHorizontal: 12, paddingVertical: 8, marginLeft: 'auto' },
-  backdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'center', padding: 20 },
-  modal: { backgroundColor: '#fff', borderRadius: 16, padding: 18 },
-  modalTitle: { fontSize: 18, fontWeight: '800', marginBottom: 12, color: COLORS.text },
-  input: { borderWidth: 1, borderColor: COLORS.border, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, fontSize: 16 },
 });

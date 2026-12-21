@@ -3,7 +3,7 @@ import { StyleSheet } from 'react-native';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import { MAP_HTML } from './mapHtml';
 
-export type MapPoint = [number, number, number | null]; // [lat, lon, vitesse en nœuds]
+export type MapPoint = [number, number, number | null, number]; // [lat, lon, vitesse en nœuds, heure en ms]
 export type MapWaypoint = { id: string; name: string; lat: number; lon: number; shared?: boolean };
 
 export type MapHandle = {
@@ -16,6 +16,8 @@ export type MapHandle = {
   setFollow: (v: boolean) => void;
   setBase: (name: 'osm' | 'ocean') => void;
   setSeamarks: (on: boolean) => void;
+  setThresholds: (arretMax: number, pecheMax: number) => void;
+  setFarthest: (lat: number, lon: number, label: string) => void;
 };
 
 type Props = {
@@ -46,6 +48,8 @@ export default function MapView({ ref, onReady, onLongPress, onFollowChange, onW
     setFollow: (v) => call('setFollow', v),
     setBase: (name) => call('setBase', name),
     setSeamarks: (on) => call('setSeamarks', on),
+    setThresholds: (a, p) => call('setThresholds', a, p),
+    setFarthest: (lat, lon, label) => call('setFarthest', lat, lon, label),
   }));
 
   const onMessage = (e: WebViewMessageEvent) => {

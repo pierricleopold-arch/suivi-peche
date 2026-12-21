@@ -1,5 +1,7 @@
-// Enregistrement de la trace GPS en arrière-plan, avec un échantillonnage
-// qui s'adapte à la vitesse pour économiser la batterie.
+// Enregistrement de la trace GPS en arrière-plan.
+// Le GPS lit la position au plus toutes les 15 s (réglage « batterie maximale »),
+// et on n'enregistre que les points utiles : un point à chaque changement de
+// direction, très peu en ligne droite (voir simplifyPush dans geo.ts).
 //
 // IMPORTANT : ce fichier est importé tout en haut de index.ts, car la tâche
 // doit être déclarée avant que l'appli ne s'affiche (le système peut réveiller
@@ -7,7 +9,20 @@
 import * as Location from 'expo-location';
 import * as TaskManager from 'expo-task-manager';
 import * as db from './db';
-import { REGIMES, REGIME_SWITCH, distanceM, nextRegime, pointSpeedKn, type Mode } from './geo';
+import {
+  REGIMES,
+  REGIME_SWITCH,
+  distanceM,
+  emptySimplifyState,
+  nextRegime,
+  pointSpeedKn,
+  simplifyFlush,
+  simplifyForce,
+  simplifyPush,
+  type Mode,
+  type SimplifyState,
+  type TrackPoint,
+} from './geo';
 import { syncAll } from './sync';
 
 export const TASK = 'peche-trace-gps';
@@ -33,6 +48,11 @@ function optionsFor(mode: Mode): Location.LocationTaskOptions {
   };
 }
 
+const keepPoints = (tripId: string, pts: TrackPoint[]) => {
+  for (const p of pts) db.insertPoint(tripId, p);
+  if (pts.length) db.setMeta('last_kept_ts', String(pts[pts.length - 1].ts));
+};
+
 TaskManager.defineTask<TaskData>(TASK, async ({ data, error }) => {
   if (error) {
     db.setMeta('last_gps_error', error.message);
@@ -42,40 +62,53 @@ TaskManager.defineTask<TaskData>(TASK, async ({ data, error }) => {
   if (!tripId || !data?.locations?.length) return;
 
   const mode = (db.getMeta('regime') as Mode | null) ?? 'PECHE';
-  const maxAcc = REGIMES[mode].maxAccuracyM;
+  const r = REGIMES[mode];
   const speeds = db.getMetaJSON<number[]>('recent_speeds', []);
-  let prev = db.getLastPoint(tripId);
+  let simp = db.getMetaJSON<SimplifyState>('simplify', emptySimplifyState());
+  let prev = db.getMetaJSON<TrackPoint | null>('last_read', null); // dernière lecture (gardée ou non)
 
   const sorted = [...data.locations].sort((a, b) => a.timestamp - b.timestamp);
   for (const loc of sorted) {
     const c = loc.coords;
-    if (c.accuracy != null && c.accuracy > maxAcc) continue; // point trop imprécis
+    if (c.accuracy != null && c.accuracy > r.maxAccuracyM) continue; // lecture trop imprécise
     if (prev && loc.timestamp <= prev.ts) continue; // doublon
     const cur = { ts: loc.timestamp, lat: c.latitude, lon: c.longitude, accuracy: c.accuracy };
     const speedKn = pointSpeedKn(c.speed, prev, cur);
-    const point = {
+    const point: TrackPoint = {
       ...cur,
       speed_kn: speedKn == null ? null : Math.round(speedKn * 100) / 100,
       heading: c.heading != null && c.heading >= 0 ? Math.round(c.heading) : null,
     };
-    db.insertPoint(tripId, point);
+    const res = simplifyPush(simp, point, r.turnToleranceM, r.maxGapMs);
+    simp = res.state;
+    keepPoints(tripId, res.keep);
     if (speedKn != null) speeds.push(speedKn);
     prev = point;
   }
   db.setMetaJSON('recent_speeds', speeds.slice(-5));
+  db.setMetaJSON('last_read', prev);
 
-  if (prev) await maybeSwitchRegime(mode, speeds.slice(-5), prev);
+  if (prev) {
+    const switched = await maybeSwitchRegime(mode, speeds.slice(-5), prev);
+    if (switched) {
+      // on garde le point où le mode change (début de pêche, départ en route…)
+      const res = simplifyForce(simp, prev);
+      simp = res.state;
+      keepPoints(tripId, res.keep);
+    }
+  }
+  db.setMetaJSON('simplify', simp);
   await maybeBackgroundSync();
 });
 
-async function maybeSwitchRegime(mode: Mode, speeds: number[], last: { lat: number; lon: number }) {
+async function maybeSwitchRegime(mode: Mode, speeds: number[], last: { lat: number; lon: number }): Promise<boolean> {
   const anchor = db.getMetaJSON<{ lat: number; lon: number } | null>('arret_anchor', null);
   const moved = mode === 'ARRET' && anchor ? distanceM(anchor.lat, anchor.lon, last.lat, last.lon) : null;
-  const next = nextRegime(mode, speeds, moved);
-  if (next === mode) return;
+  const next = nextRegime(mode, speeds, moved, db.getThresholds());
+  if (next === mode) return false;
 
   const lastSwitch = Number(db.getMeta('regime_switched_at') ?? 0);
-  if (Date.now() - lastSwitch < REGIME_SWITCH.minSwitchIntervalMs) return;
+  if (Date.now() - lastSwitch < REGIME_SWITCH.minSwitchIntervalMs) return false;
 
   db.setMeta('regime', next);
   db.setMeta('regime_switched_at', String(Date.now()));
@@ -87,6 +120,7 @@ async function maybeSwitchRegime(mode: Mode, speeds: number[], last: { lat: numb
   } catch (e) {
     db.setMeta('last_gps_error', `Changement de mode : ${String(e)}`);
   }
+  return true;
 }
 
 async function maybeBackgroundSync() {
@@ -113,16 +147,23 @@ export async function requestPermissions(): Promise<{ foreground: boolean; backg
   return { foreground: true, background: bg.status === 'granted' };
 }
 
+function resetTrackingState(mode: Mode | null) {
+  db.setMeta('regime', mode);
+  db.setMeta('regime_switched_at', '0');
+  db.setMetaJSON('recent_speeds', []);
+  db.setMetaJSON('arret_anchor', null);
+  db.setMetaJSON('simplify', emptySimplifyState());
+  db.setMetaJSON('last_read', null);
+  db.setMeta('last_kept_ts', null);
+}
+
 export async function startTrip(backgroundGranted: boolean): Promise<StartResult> {
   if (!(await Location.hasServicesEnabledAsync())) {
     return { ok: false, reason: 'Le GPS (localisation) est désactivé sur le téléphone.' };
   }
   const trip = db.createTrip();
   db.setMeta('active_trip', trip.id);
-  db.setMeta('regime', 'PECHE');
-  db.setMeta('regime_switched_at', '0');
-  db.setMetaJSON('recent_speeds', []);
-  db.setMetaJSON('arret_anchor', null);
+  resetTrackingState('PECHE');
   try {
     await Location.startLocationUpdatesAsync(TASK, optionsFor('PECHE'));
     return { ok: true, tripId: trip.id, background: backgroundGranted };
@@ -142,9 +183,13 @@ export async function stopTrip(): Promise<string | null> {
   } catch {
     // déjà arrêté
   }
-  if (tripId) db.endTrip(tripId);
+  if (tripId) {
+    // dernier point lu = arrivée
+    keepPoints(tripId, simplifyFlush(db.getMetaJSON<SimplifyState>('simplify', emptySimplifyState())));
+    db.endTrip(tripId);
+  }
   db.setMeta('active_trip', null);
-  db.setMeta('regime', null);
+  resetTrackingState(null);
   syncAll().catch(() => undefined);
   return tripId;
 }
@@ -172,4 +217,10 @@ export async function isRecordingRunning(): Promise<boolean> {
 
 export function currentRegime(): Mode | null {
   return (db.getMeta('regime') as Mode | null) ?? null;
+}
+
+/** Heure du dernier point enregistré (pour l'affichage). */
+export function lastKeptTs(): number | null {
+  const v = Number(db.getMeta('last_kept_ts'));
+  return v > 0 ? v : null;
 }

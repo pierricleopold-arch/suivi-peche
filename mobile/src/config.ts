@@ -5,6 +5,10 @@
 export const SUPABASE_URL = process.env.EXPO_PUBLIC_SUPABASE_URL ?? '';
 export const SUPABASE_KEY = process.env.EXPO_PUBLIC_SUPABASE_KEY ?? '';
 
+// Adresse e-mail de base pour les comptes « par numéro » (voir auth.ts) :
+// le compte du 06 12 34 56 78 devient  prenom.nom+tel0612345678@gmail.com
+export const ACCOUNT_EMAIL = process.env.EXPO_PUBLIC_ACCOUNT_EMAIL ?? '';
+
 export const isCloudConfigured = SUPABASE_URL.startsWith('https://') && SUPABASE_KEY.length > 20;
 
 export const COLORS = {
@@ -19,4 +23,5 @@ export const COLORS = {
   text: '#13202B',
   muted: '#5B6B7A',
   border: '#D5DCE3',
+  shared: '#B04CE0',
 };

@@ -202,3 +202,12 @@ $$;
 
 revoke all on function public.share_item(text, uuid, uuid) from public, anon;
 grant execute on function public.share_item(text, uuid, uuid) to authenticated;
+
+-- ---------------------------------------------------------------------
+-- 7. Droits d'accès des utilisateurs connectés aux tables
+--    (les règles ci-dessus filtrent ensuite ligne par ligne)
+-- ---------------------------------------------------------------------
+grant usage on schema public to authenticated;
+grant select, insert, update, delete
+  on public.trips, public.points, public.waypoints, public.shares
+  to authenticated;

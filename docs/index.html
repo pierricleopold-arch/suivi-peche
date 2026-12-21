@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Suivi pêche — traces</title>
+  <title>Suivi pêche — administration</title>
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css" />
   <link rel="stylesheet" href="style.css" />
   <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
@@ -19,12 +19,12 @@
   <!-- Connexion -->
   <section id="login" class="center-card hidden">
     <h1>Suivi pêche</h1>
-    <p class="muted">Connecte-toi avec le même compte que dans l'appli.</p>
+    <p class="muted">Connexion administrateur.</p>
     <form id="login-form">
       <input id="email" type="email" placeholder="E-mail" autocomplete="username" required />
       <input id="password" type="password" placeholder="Mot de passe" autocomplete="current-password" required />
       <button type="submit" class="btn primary">Se connecter</button>
-      <button type="button" id="signup" class="btn">Créer un compte</button>
+      <button type="button" id="signup" class="btn">Créer le compte administrateur</button>
     </form>
     <p id="login-msg" class="msg"></p>
   </section>
@@ -48,14 +48,43 @@
         <div class="tabs">
           <button data-tab="trips" class="tab active">Sorties</button>
           <button data-tab="points" class="tab">Points</button>
+          <button data-tab="members" class="tab admin-only hidden">Membres</button>
+          <button data-tab="species" class="tab admin-only hidden">Espèces</button>
         </div>
+
         <div id="trips-panel" class="panel">
-          <input id="search" type="search" placeholder="Rechercher une sortie…" />
+          <div class="filters">
+            <input id="search" type="search" placeholder="Nom de sortie…" />
+            <select id="f-member"><option value="">Tous les membres</option></select>
+            <div class="row">
+              <label>Du <input id="f-from" type="date" /></label>
+              <label>au <input id="f-to" type="date" /></label>
+            </div>
+            <div class="row">
+              <select id="f-species"><option value="">Toutes les prises</option></select>
+              <button id="f-reset" class="btn small" title="Effacer les filtres">Effacer</button>
+            </div>
+          </div>
+          <div id="trip-count" class="muted small-text"></div>
           <ul id="trip-list" class="list"></ul>
         </div>
+
         <div id="points-panel" class="panel hidden">
-          <button id="export-wps" class="btn small">Exporter mes points (GPX)</button>
+          <button id="export-wps" class="btn small">Exporter les points affichés (GPX)</button>
           <ul id="wp-list" class="list"></ul>
+        </div>
+
+        <div id="members-panel" class="panel hidden">
+          <ul id="member-list" class="list"></ul>
+        </div>
+
+        <div id="species-panel" class="panel hidden">
+          <p class="muted small-text">La liste est commune à tous les utilisateurs. Elle arrive dans l'appli à la prochaine synchronisation. Une espèce masquée reste sur les anciennes sorties.</p>
+          <form id="species-add" class="row">
+            <input id="species-name" placeholder="Nouvelle espèce (ex. Mahi-mahi)" maxlength="40" />
+            <button class="btn small primary">Ajouter</button>
+          </form>
+          <ul id="species-list" class="list"></ul>
         </div>
       </aside>
 
@@ -68,13 +97,22 @@
               <div id="d-sub" class="muted"></div>
             </div>
             <div class="actions" id="d-actions"></div>
+            <button id="d-close" class="close" title="Fermer (Échap)">✕</button>
           </div>
           <div class="stats" id="d-stats"></div>
+          <div id="d-catches"></div>
+          <div id="d-photos" class="photos"></div>
           <div id="chart" class="chart"></div>
-          <div id="d-shares" class="muted small-text"></div>
+          <p class="muted small-text">Clique sur un point de la trace pour voir l'heure et la vitesse ; survole le graphique pour suivre la sortie.</p>
         </div>
       </section>
     </main>
+  </div>
+
+  <!-- Photo en grand -->
+  <div id="lightbox" class="lightbox hidden">
+    <img id="lightbox-img" alt="" />
+    <button id="lightbox-close" class="close light" title="Fermer (Échap)">✕</button>
   </div>
 
   <div id="toast" class="toast hidden"></div>

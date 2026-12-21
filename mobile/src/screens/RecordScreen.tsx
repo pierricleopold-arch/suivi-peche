@@ -4,24 +4,27 @@ import { Alert, Linking, Platform, Pressable, StyleSheet, Text, View } from 'rea
 import * as Location from 'expo-location';
 import { COLORS } from '../config';
 import * as db from '../db';
-import { computeStats, distanceM, formatDuration, METERS_PER_NM, REGIMES, type TrackPoint } from '../geo';
+import { computeStats, distanceM, fmt1, formatDuration, formatTime, METERS_PER_NM, REGIMES, type TrackPoint } from '../geo';
 import MapView, { type MapHandle, type MapPoint, type MapWaypoint } from '../map/MapView';
 import { getSharedWaypoints } from '../sync';
 import { currentRegime, isRecordingRunning, requestPermissions, resumeTrip, startTrip, stopTrip } from '../tracking';
 import { Btn } from '../components/ui';
 import WaypointModal from '../components/WaypointModal';
+import type { TripRef } from '../components/TripSheet';
 
 type Props = {
-  viewTripId: string | null; // sortie passée à afficher (choisie dans « Sorties »)
+  viewTrip: TripRef | null; // sortie passée à afficher (choisie dans « Sorties »)
   onClearView: () => void;
+  onTripEnded: (tripId: string) => void; // ouvre la fiche de la sortie (prises, photos)
   focus: { lat: number; lon: number; key: number } | null; // point à centrer (choisi dans « Points »)
   dataVersion: number; // change quand les points ont été modifiés ailleurs
   onDataChanged: () => void;
 };
 
-const toMap = (pts: TrackPoint[]): MapPoint[] => pts.map((p) => [p.lat, p.lon, p.speed_kn]);
+const toMap = (pts: TrackPoint[]): MapPoint[] => pts.map((p) => [p.lat, p.lon, p.speed_kn, p.ts]);
 
-export default function RecordScreen({ viewTripId, onClearView, focus, dataVersion, onDataChanged }: Props) {
+export default function RecordScreen({ viewTrip, onClearView, onTripEnded, focus, dataVersion, onDataChanged }: Props) {
+  const viewTripId = viewTrip?.id ?? null;
   const map = useRef<MapHandle>(null);
   const mapReady = useRef(false);
   const [recording, setRecording] = useState(false);
@@ -68,14 +71,24 @@ export default function RecordScreen({ viewTripId, onClearView, focus, dataVersi
     }
   }, []);
 
+  const showViewedTrip = useCallback(() => {
+    if (!viewTrip) return;
+    const pts = viewTrip.shared ? db.getSharedTripPoints(viewTrip.id) : db.getTripPoints(viewTrip.id);
+    map.current?.setTrack(toMap(pts));
+    const far = computeStats(pts, db.getThresholds()).farthest;
+    if (far) map.current?.setFarthest(far.point.lat, far.point.lon, `${fmt1(far.distanceNm)} NM à ${formatTime(far.point.ts)}`);
+    map.current?.fit();
+  }, [viewTrip]);
+
   const onMapReady = useCallback(() => {
     mapReady.current = true;
     map.current?.setBase(base);
     map.current?.setSeamarks(seamarks);
+    const th = db.getThresholds();
+    map.current?.setThresholds(th.arretMax, th.pecheMax);
     pushWaypoints();
     if (viewTripId) {
-      map.current?.setTrack(toMap(db.getTripPoints(viewTripId)));
-      map.current?.fit();
+      showViewedTrip();
     } else {
       redrawActiveTrack(tripId);
     }
@@ -83,7 +96,7 @@ export default function RecordScreen({ viewTripId, onClearView, focus, dataVersi
       const c = lastFix.current.coords;
       map.current?.setPosition(c.latitude, c.longitude, c.accuracy);
     }
-  }, [base, seamarks, pushWaypoints, viewTripId, tripId, redrawActiveTrack]);
+  }, [base, seamarks, pushWaypoints, viewTripId, tripId, redrawActiveTrack, showViewedTrip]);
 
   // ------------------------------------------------------------- position en direct (point bleu)
   const startWatch = useCallback(async () => {
@@ -177,17 +190,19 @@ export default function RecordScreen({ viewTripId, onClearView, focus, dataVersi
   useEffect(() => {
     if (!mapReady.current) return;
     if (viewTripId) {
-      map.current?.setTrack(toMap(db.getTripPoints(viewTripId)));
-      map.current?.fit();
       setFollow(false);
       map.current?.setFollow(false);
+      showViewedTrip();
     } else {
       redrawActiveTrack(tripId);
     }
-  }, [viewTripId, tripId, redrawActiveTrack]);
+  }, [viewTripId, tripId, redrawActiveTrack, showViewedTrip]);
 
   useEffect(() => {
-    if (mapReady.current) pushWaypoints();
+    if (!mapReady.current) return;
+    pushWaypoints();
+    const th = db.getThresholds();
+    map.current?.setThresholds(th.arretMax, th.pecheMax);
   }, [dataVersion, pushWaypoints]);
 
   useEffect(() => {
@@ -254,15 +269,7 @@ export default function RecordScreen({ viewTripId, onClearView, focus, dataVersi
           setRecording(false);
           setTripId(null);
           setRegime(null);
-          if (id) {
-            const st = computeStats(db.getTripPoints(id));
-            Alert.alert(
-              'Sortie enregistrée',
-              `Durée : ${formatDuration(st.durationMs)}\nDistance : ${st.distanceNm.toFixed(1)} NM\n` +
-                `En pêche : ${formatDuration(st.timeByMode.PECHE)}\nEn route : ${formatDuration(st.timeByMode.ROUTE)}\n` +
-                `À l'arrêt : ${formatDuration(st.timeByMode.ARRET)}`,
-            );
-          }
+          if (id) onTripEnded(id);
           onDataChanged();
         },
       },
@@ -300,7 +307,7 @@ export default function RecordScreen({ viewTripId, onClearView, focus, dataVersi
     onDataChanged();
   };
 
-  const viewedTrip = viewTripId ? db.getTrip(viewTripId) : null;
+  const viewedTrip = viewTrip ? (viewTrip.shared ? db.getSharedTrip(viewTrip.id) : db.getTrip(viewTrip.id)) : null;
   const regimeLabel = regime && regime in REGIMES ? REGIMES[regime as keyof typeof REGIMES].label : null;
 
   return (

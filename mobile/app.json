@@ -2,7 +2,7 @@
   "expo": {
     "name": "Suivi pêche",
     "slug": "suivi-peche",
-    "version": "0.1.0",
+    "version": "0.2.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
@@ -21,16 +21,7 @@
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
-      "predictiveBackGestureEnabled": false,
-      "permissions": [
-        "android.permission.ACCESS_COARSE_LOCATION",
-        "android.permission.ACCESS_FINE_LOCATION",
-        "android.permission.ACCESS_BACKGROUND_LOCATION",
-        "android.permission.RECEIVE_BOOT_COMPLETED",
-        "android.permission.FOREGROUND_SERVICE",
-        "android.permission.FOREGROUND_SERVICE_LOCATION",
-        "android.permission.POST_NOTIFICATIONS"
-      ]
+      "predictiveBackGestureEnabled": false
     },
     "plugins": [
       [
@@ -46,8 +37,17 @@
         }
       ],
       "expo-sqlite",
-      "expo-dev-client"
+      "expo-dev-client",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Suivi pêche accède à tes photos pour les ajouter à une sortie.",
+          "cameraPermission": "Suivi pêche utilise l'appareil photo pour photographier tes prises.",
+          "microphonePermission": false
+        }
+      ]
     ],
+    "owner": "pierric29",
     "extra": {
       "eas": {
         "projectId": "bf13fa22-1704-4ae3-8cff-8fd12ccbf07f"

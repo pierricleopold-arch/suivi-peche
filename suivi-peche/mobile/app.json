@@ -1,0 +1,57 @@
+{
+  "expo": {
+    "name": "Suivi pêche",
+    "slug": "suivi-peche",
+    "version": "0.2.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "com.pierricleopold.suivipeche",
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false
+      }
+    },
+    "android": {
+      "package": "com.pierricleopold.suivipeche",
+      "adaptiveIcon": {
+        "backgroundColor": "#0B3C5D",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false
+    },
+    "plugins": [
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Suivi pêche utilise ta position pour afficher le bateau sur la carte et marquer tes points.",
+          "locationAlwaysAndWhenInUsePermission": "Suivi pêche enregistre la trace de ta sortie même quand le téléphone est verrouillé. Choisis « Toujours » pour ne pas perdre de points.",
+          "locationAlwaysPermission": "Suivi pêche enregistre la trace de ta sortie même quand le téléphone est verrouillé.",
+          "motionUsagePermission": false,
+          "isIosBackgroundLocationEnabled": true,
+          "isAndroidBackgroundLocationEnabled": true,
+          "isAndroidForegroundServiceEnabled": true
+        }
+      ],
+      "expo-sqlite",
+      "expo-dev-client",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Suivi pêche accède à tes photos pour les ajouter à une sortie.",
+          "cameraPermission": "Suivi pêche utilise l'appareil photo pour photographier tes prises.",
+          "microphonePermission": false
+        }
+      ]
+    ],
+    "owner": "pierric29",
+    "extra": {
+      "eas": {
+        "projectId": "bf13fa22-1704-4ae3-8cff-8fd12ccbf07f"
+      }
+    }
+  }
+}

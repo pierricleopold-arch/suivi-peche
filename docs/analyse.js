@@ -177,3 +177,30 @@ export function nearestIndex(points, lat, lon) {
   }
   return { index: best, distanceM: bestD };
 }
+
+/** Point le plus éloigné du point de départ. */
+export function farthestFromStart(points) {
+  if (points.length < 2) return null;
+  const s = points[0];
+  let best = 0;
+  let bestD = -1;
+  for (let i = 1; i < points.length; i++) {
+    const d = distanceM(s.lat, s.lon, points[i].lat, points[i].lon);
+    if (d > bestD) {
+      bestD = d;
+      best = i;
+    }
+  }
+  return { index: best, point: points[best], distanceNm: bestD / METERS_PER_NM };
+}
+
+/** Prises : ne garde que les espèces avec un nombre ou un poids. */
+export function cleanCatches(list) {
+  return (Array.isArray(list) ? list : []).filter((c) => (c.n != null && c.n > 0) || (c.kg != null && c.kg > 0));
+}
+
+export function catchesSummary(list) {
+  return cleanCatches(list)
+    .map((c) => [c.n > 0 ? c.n : '', c.name, c.kg > 0 ? `(${String(c.kg).replace('.', ',')} kg)` : ''].filter(Boolean).join(' '))
+    .join(' · ');
+}

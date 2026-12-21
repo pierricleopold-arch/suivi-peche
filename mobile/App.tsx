@@ -9,6 +9,7 @@ import RecordScreen from './src/screens/RecordScreen';
 import TripsScreen from './src/screens/TripsScreen';
 import WaypointsScreen from './src/screens/WaypointsScreen';
 import AccountScreen from './src/screens/AccountScreen';
+import TripSheet, { type TripRef } from './src/components/TripSheet';
 
 type Tab = 'map' | 'trips' | 'points' | 'account';
 const TABS: { key: Tab; label: string; icon: string }[] = [
@@ -20,7 +21,8 @@ const TABS: { key: Tab; label: string; icon: string }[] = [
 
 export default function App() {
   const [tab, setTab] = useState<Tab>('map');
-  const [viewTripId, setViewTripId] = useState<string | null>(null);
+  const [viewTrip, setViewTrip] = useState<TripRef | null>(null);
+  const [sheet, setSheet] = useState<TripRef | null>(null);
   const [focus, setFocus] = useState<{ lat: number; lon: number; key: number } | null>(null);
   const [dataVersion, setDataVersion] = useState(0);
   const bump = useCallback(() => setDataVersion((v) => v + 1), []);
@@ -53,8 +55,9 @@ export default function App() {
           {/* La carte reste montée en permanence pour ne pas la recharger */}
           <View style={[styles.screen, tab !== 'map' && styles.hidden]} pointerEvents={tab === 'map' ? 'auto' : 'none'}>
             <RecordScreen
-              viewTripId={viewTripId}
-              onClearView={() => setViewTripId(null)}
+              viewTrip={viewTrip}
+              onClearView={() => setViewTrip(null)}
+              onTripEnded={(id) => setSheet({ id, shared: false })}
               focus={focus}
               dataVersion={dataVersion}
               onDataChanged={bump}
@@ -64,8 +67,9 @@ export default function App() {
             <TripsScreen
               dataVersion={dataVersion}
               onDataChanged={bump}
-              onView={(id) => {
-                setViewTripId(id);
+              onOpen={setSheet}
+              onView={(t) => {
+                setViewTrip(t);
                 setTab('map');
               }}
             />
@@ -93,6 +97,16 @@ export default function App() {
           ))}
         </View>
       </SafeAreaView>
+      <TripSheet
+        trip={sheet}
+        onClose={() => setSheet(null)}
+        onChanged={bump}
+        onShowOnMap={(t) => {
+          setSheet(null);
+          setViewTrip(t);
+          setTab('map');
+        }}
+      />
     </SafeAreaProvider>
   );
 }

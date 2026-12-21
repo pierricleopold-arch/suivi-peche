@@ -3,7 +3,7 @@
 import { File, Paths } from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 import * as db from './db';
-import { toGPX } from './geo';
+import { catchesSummary, parseCatches, toGPX } from './geo';
 
 function safeName(s: string) {
   return s.replace(/[^\p{L}\p{N} _-]/gu, '').trim().replace(/\s+/g, '_') || 'export';
@@ -22,12 +22,13 @@ async function shareText(fileName: string, content: string) {
   });
 }
 
-export async function exportTripGPX(tripId: string) {
-  const trip = db.getTrip(tripId);
+export async function exportTripGPX(tripId: string, shared = false) {
+  const trip = shared ? db.getSharedTrip(tripId) : db.getTrip(tripId);
   if (!trip) return;
-  const points = db.getTripPoints(tripId);
+  const points = shared ? db.getSharedTripPoints(tripId) : db.getTripPoints(tripId);
   const name = trip.name ?? 'Sortie';
-  await shareText(`${safeName(name)}.gpx`, toGPX({ name, points }));
+  const prises = catchesSummary(parseCatches(trip.catches));
+  await shareText(`${safeName(name)}.gpx`, toGPX({ name, points, description: prises ? `Prises : ${prises}` : undefined }));
 }
 
 export async function exportWaypointsGPX() {
