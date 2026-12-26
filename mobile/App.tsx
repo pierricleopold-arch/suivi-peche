@@ -4,7 +4,9 @@ import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { COLORS } from './src/config';
 import { supabase } from './src/supabase';
-import { syncAll } from './src/sync';
+import { refreshConfig, syncAll } from './src/sync';
+import * as db from './src/db';
+import UpdateBanner from './src/components/UpdateBanner';
 import RecordScreen from './src/screens/RecordScreen';
 import TripsScreen from './src/screens/TripsScreen';
 import WaypointsScreen from './src/screens/WaypointsScreen';
@@ -28,8 +30,12 @@ export default function App() {
   const bump = useCallback(() => setDataVersion((v) => v + 1), []);
 
   // Synchro silencieuse à l'ouverture et à chaque retour au premier plan
+  // (+ réglages communs : seuils pêche/route, nouvelle version de l'appli)
   useEffect(() => {
-    const run = () => syncAll().then((r) => r.sent > 0 && bump()).catch(() => undefined);
+    const run = () => {
+      refreshConfig().then((changed) => changed && bump()).catch(() => undefined);
+      syncAll().then(() => bump()).catch(() => undefined);
+    };
     run();
     const sub = AppState.addEventListener('change', (s) => {
       if (s === 'active') {
@@ -58,6 +64,7 @@ export default function App() {
               viewTrip={viewTrip}
               onClearView={() => setViewTrip(null)}
               onTripEnded={(id) => setSheet({ id, shared: false })}
+              onOpenTrip={setSheet}
               focus={focus}
               dataVersion={dataVersion}
               onDataChanged={bump}
@@ -87,6 +94,7 @@ export default function App() {
           {tab === 'account' && <AccountScreen dataVersion={dataVersion} onDataChanged={bump} />}
         </View>
       </SafeAreaView>
+      <UpdateBanner recording={!!db.getMeta('active_trip')} configVersion={dataVersion} />
       <SafeAreaView edges={['bottom']} style={styles.tabBarWrap}>
         <View style={styles.tabBar}>
           {TABS.map((t) => (

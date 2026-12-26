@@ -2,7 +2,7 @@
   "expo": {
     "name": "Suivi pêche",
     "slug": "suivi-peche",
-    "version": "0.2.0",
+    "version": "0.3.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
@@ -45,8 +45,18 @@
           "cameraPermission": "Suivi pêche utilise l'appareil photo pour photographier tes prises.",
           "microphonePermission": false
         }
-      ]
+      ],
+      "expo-updates"
     ],
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
+    "updates": {
+      "url": "https://u.expo.dev/bf13fa22-1704-4ae3-8cff-8fd12ccbf07f",
+      "enabled": true,
+      "checkAutomatically": "ON_LOAD",
+      "fallbackToCacheTimeout": 0
+    },
     "owner": "pierric29",
     "extra": {
       "eas": {

@@ -25,6 +25,7 @@ type Item = {
   durationMs: number;
   distanceNm: number;
   prises: string;
+  description: string | null;
   photos: number;
   syncState: 'active' | 'online' | 'pending' | '';
 };
@@ -51,6 +52,7 @@ export default function TripsScreen({ onOpen, onView, dataVersion, onDataChanged
           durationMs: st.durationMs,
           distanceNm: st.distanceNm,
           prises: catchesSummary(parseCatches(t.catches)),
+          description: t.description,
           photos: t.n_photos,
           syncState: t.id === activeId ? 'active' : !isCloudConfigured ? '' : t.synced === 1 && t.n_unsynced === 0 ? 'online' : 'pending',
         };
@@ -68,6 +70,7 @@ export default function TripsScreen({ onOpen, onView, dataVersion, onDataChanged
           durationMs: st.durationMs,
           distanceNm: st.distanceNm,
           prises: catchesSummary(parseCatches(t.catches)),
+          description: t.description,
           photos: t.n_photos,
           syncState: '',
         };
@@ -155,6 +158,11 @@ export default function TripsScreen({ onOpen, onView, dataVersion, onDataChanged
                 {formatDuration(r.durationMs)} · {fmt1(r.distanceNm)} NM{r.photos ? ` · ${r.photos} photo${r.photos > 1 ? 's' : ''}` : ''}
               </Text>
               {r.prises ? <Text style={styles.prises}>🐟 {r.prises}</Text> : null}
+              {r.description ? (
+                <Text style={styles.desc} numberOfLines={2}>
+                  {r.description}
+                </Text>
+              ) : null}
               {!selecting && (
                 <View style={styles.actions}>
                   <Btn label="Voir sur la carte" onPress={() => onView({ id: r.id, shared: r.shared })} style={styles.action} />
@@ -192,6 +200,7 @@ const styles = StyleSheet.create({
   checkOn: { backgroundColor: COLORS.sea },
   checkMark: { color: '#fff', fontWeight: '900' },
   name: { flex: 1, fontSize: 17, fontWeight: '800', color: COLORS.text },
+  desc: { marginTop: 4, fontSize: 14, fontStyle: 'italic', color: COLORS.text },
   badge: { fontSize: 13, fontWeight: '700' },
   meta: { fontSize: 14, color: COLORS.muted, marginTop: 3 },
   prises: { fontSize: 14, color: COLORS.text, marginTop: 5, fontWeight: '600' },

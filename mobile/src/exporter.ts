@@ -28,7 +28,8 @@ export async function exportTripGPX(tripId: string, shared = false) {
   const points = shared ? db.getSharedTripPoints(tripId) : db.getTripPoints(tripId);
   const name = trip.name ?? 'Sortie';
   const prises = catchesSummary(parseCatches(trip.catches));
-  await shareText(`${safeName(name)}.gpx`, toGPX({ name, points, description: prises ? `Prises : ${prises}` : undefined }));
+  const desc = [trip.description, prises ? `Prises : ${prises}` : ''].filter(Boolean).join('\n');
+  await shareText(`${safeName(name)}.gpx`, toGPX({ name, points, description: desc || undefined }));
 }
 
 export async function exportWaypointsGPX() {

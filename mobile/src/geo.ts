@@ -407,3 +407,57 @@ export function toGPX(opts: { name: string; points?: TrackPoint[]; waypoints?: W
   lines.push('</gpx>');
   return lines.join('\n');
 }
+
+// ---------------------------------------------------------------------------
+// Carte des prises
+// ---------------------------------------------------------------------------
+
+/**
+ * Centre des zones pêchées : moyenne des positions pondérée par le temps passé
+ * en pêche ou à l'arrêt (vitesse ≤ seuil pêche). Même calcul que sur le site.
+ * Si la sortie n'a que de la route : centre de toute la trace.
+ */
+export function fishingCenter(points: TrackPoint[], t: Thresholds = DEFAULT_THRESHOLDS): { lat: number; lon: number; minutes: number } | null {
+  if (points.length === 0) return null;
+  let sw = 0;
+  let sLat = 0;
+  let sLon = 0;
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1];
+    const b = points[i];
+    const dt = (b.ts - a.ts) / 1000;
+    if (dt <= 0) continue;
+    const v = a.speed_kn != null && b.speed_kn != null ? (a.speed_kn + b.speed_kn) / 2 : (b.speed_kn ?? a.speed_kn);
+    if (v != null && v > t.pecheMax) continue;
+    sw += dt;
+    sLat += ((a.lat + b.lat) / 2) * dt;
+    sLon += ((a.lon + b.lon) / 2) * dt;
+  }
+  if (sw > 0) return { lat: sLat / sw, lon: sLon / sw, minutes: sw / 60 };
+  const n = points.length;
+  return { lat: points.reduce((s, p) => s + p.lat, 0) / n, lon: points.reduce((s, p) => s + p.lon, 0) / n, minutes: 0 };
+}
+
+/** Poids pris (kg) : toutes espèces, ou une seule si speciesName est donné. */
+export function catchWeight(list: Catch[], speciesName?: string | null): number {
+  return cleanCatches(list)
+    .filter((c) => !speciesName || c.name === speciesName)
+    .reduce((s, c) => s + (c.kg ?? 0), 0);
+}
+
+/** Rayon du rond (px) : surface proportionnelle au poids (36 px pour le plus gros, 6 px minimum pour rester visible). */
+export function catchRadius(kg: number, maxKg: number): number {
+  if (!(kg > 0) || !(maxKg > 0)) return 7;
+  return Math.max(6, 36 * Math.sqrt(kg / maxKg));
+}
+
+/** Compare deux versions « 0.3.0 » : > 0 si a est plus récente que b. */
+export function compareVersions(a: string, b: string): number {
+  const pa = a.split('.').map((x) => parseInt(x, 10) || 0);
+  const pb = b.split('.').map((x) => parseInt(x, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (d !== 0) return d;
+  }
+  return 0;
+}

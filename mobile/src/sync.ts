@@ -19,6 +19,23 @@ export type SharedWaypoint = {
 
 let running: Promise<SyncResult> | null = null;
 
+// ---------------------------------------------------------------- état de l'envoi (pour l'affichage)
+export type SyncStatus = { running: boolean; last: SyncResult | null; at: number | null };
+let status: SyncStatus = { running: false, last: null, at: null };
+const listeners = new Set<(s: SyncStatus) => void>();
+function setStatus(s: Partial<SyncStatus>) {
+  status = { ...status, ...s };
+  for (const l of listeners) l(status);
+}
+export function getSyncStatus(): SyncStatus {
+  return status;
+}
+/** S'abonner aux débuts / fins d'envoi. Renvoie la fonction pour se désabonner. */
+export function onSyncStatus(cb: (s: SyncStatus) => void): () => void {
+  listeners.add(cb);
+  return () => listeners.delete(cb);
+}
+
 const iso = (ms: number | null) => (ms == null ? null : new Date(ms).toISOString());
 const errMsg = (e: unknown) =>
   e && typeof e === 'object' && 'message' in e ? String((e as { message: unknown }).message) : String(e);
@@ -41,11 +58,36 @@ async function myId(): Promise<string | null> {
 /** Lance une synchro (une seule à la fois). */
 export function syncAll(): Promise<SyncResult> {
   if (!running) {
-    running = doSync().finally(() => {
-      running = null;
-    });
+    setStatus({ running: true });
+    running = doSync()
+      .then((r) => {
+        setStatus({ running: false, last: r, at: Date.now() });
+        return r;
+      })
+      .catch((e) => {
+        const r = { ok: false, message: `Erreur : ${errMsg(e)}`, sent: 0 };
+        setStatus({ running: false, last: r, at: Date.now() });
+        return r;
+      })
+      .finally(() => {
+        running = null;
+      });
   }
   return running;
+}
+
+/** Réglages communs (seuils pêche/route, nouvelle version de l'appli) : lisibles même sans compte. */
+export async function refreshConfig(): Promise<boolean> {
+  if (!supabase || !(await isOnline())) return false;
+  const { data, error } = await supabase
+    .from('app_config')
+    .select('arret_max_kn, peche_max_kn, latest_version, android_url, ios_url, update_message')
+    .limit(1)
+    .maybeSingle();
+  if (error || !data) return false;
+  const before = JSON.stringify(db.getAppConfig());
+  db.setAppConfig(data as db.AppConfig);
+  return before !== JSON.stringify(data);
 }
 
 async function doSync(): Promise<SyncResult> {
@@ -56,7 +98,9 @@ async function doSync(): Promise<SyncResult> {
 
   let sent = 0;
   try {
-    // 1. Sorties (créées, modifiées ou supprimées)
+    // 1. Sorties (créées, modifiées ou supprimées). Les nombres de points et de
+    //    photos attendus permettent au site d'afficher « envoi incomplet ».
+    db.markTripsWithPendingChildren();
     for (const t of db.unsyncedTrips()) {
       if (t.deleted) {
         // effacer d'abord les fichiers photo en ligne de cette sortie
@@ -74,9 +118,13 @@ async function doSync(): Promise<SyncResult> {
           {
             id: t.id,
             name: t.name,
+            description: t.description,
+            meta_edited_at: iso(t.meta_edited_at),
             started_at: iso(t.started_at),
             ended_at: iso(t.ended_at),
             catches: parseCatches(t.catches),
+            expected_points: t.n_points,
+            expected_photos: t.n_photos,
           },
           { onConflict: 'id' },
         );
@@ -153,15 +201,22 @@ async function doSync(): Promise<SyncResult> {
       sent++;
     }
 
-    // 5. Ce qui vient d'en ligne : espèces, ce qu'on m'a partagé
+    // 5. Ce qui vient d'en ligne : noms/descriptions corrigés sur le site,
+    //    espèces, réglages communs, ce qu'on m'a partagé
+    await pullOwnDetails(me);
     await refreshSpecies();
+    await refreshConfig();
     await refreshShared(me);
 
     db.setMeta('last_sync', String(Date.now()));
     db.setMeta('last_sync_error', null);
     return { ok: true, message: sent ? `${sent} élément(s) envoyé(s)` : 'Tout est à jour', sent };
   } catch (e: unknown) {
-    const msg = errMsg(e);
+    let msg = errMsg(e);
+    // colonne inconnue du serveur : le script de mise à jour de la base n'a pas été lancé
+    if (/description|expected_p|meta_edited_at|app_config/.test(msg) && /column|schema cache|does not exist|relation/i.test(msg)) {
+      msg = "la base en ligne n'est pas à jour : lance supabase/v03.sql dans Supabase (SQL Editor)";
+    }
     db.setMeta('last_sync_error', msg);
     return { ok: false, message: `Erreur : ${msg}`, sent };
   }
@@ -173,6 +228,16 @@ function deleteLocalFile(uri: string) {
     if (f.exists) f.delete();
   } catch {
     // déjà absent
+  }
+}
+
+async function pullOwnDetails(me: string) {
+  if (!supabase) return;
+  const ids = db.ownTripIds();
+  if (ids.length === 0) return;
+  const { data } = await supabase.from('trips').select('id, name, description, meta_edited_at').eq('user_id', me).not('meta_edited_at', 'is', null);
+  for (const t of data ?? []) {
+    db.applyServerDetails(t.id as string, t.name as string | null, t.description as string | null, t.meta_edited_at ? Date.parse(t.meta_edited_at as string) : null);
   }
 }
 
@@ -213,7 +278,7 @@ async function refreshShared(me: string) {
   if (!supabase) return;
   const { data: trips, error } = await supabase
     .from('trips')
-    .select('id, user_id, name, started_at, ended_at, catches')
+    .select('id, user_id, name, description, started_at, ended_at, catches')
     .neq('user_id', me);
   if (error) throw error;
   const { data: wps } = await supabase.from('waypoints').select('id, user_id, name, note, lat, lon').neq('user_id', me);
@@ -232,6 +297,7 @@ async function refreshShared(me: string) {
     started_at: Date.parse(t.started_at as string),
     ended_at: t.ended_at ? Date.parse(t.ended_at as string) : null,
     catches: JSON.stringify(t.catches ?? []),
+    description: (t.description as string | null) ?? null,
   }));
   const needPoints = db.replaceSharedTrips(rows, (photos ?? []) as { id: string; trip_id: string; path: string }[]);
   for (const id of needPoints) {

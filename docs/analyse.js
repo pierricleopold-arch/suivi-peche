@@ -125,17 +125,18 @@ export function formatLatLon(lat, lon) {
 
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
-export function toGPX({ name, points = [], waypoints = [] }) {
+export function toGPX({ name, desc = '', points = [], waypoints = [] }) {
+  const d = desc ? `<desc>${esc(desc)}</desc>` : '';
   const out = [
     '<?xml version="1.0" encoding="UTF-8"?>',
     '<gpx version="1.1" creator="Suivi peche" xmlns="http://www.topografix.com/GPX/1/1">',
-    `  <metadata><name>${esc(name)}</name></metadata>`,
+    `  <metadata><name>${esc(name)}</name>${d}</metadata>`,
   ];
   for (const w of waypoints) {
     out.push(`  <wpt lat="${w.lat.toFixed(7)}" lon="${w.lon.toFixed(7)}"><time>${new Date(w.created_at).toISOString()}</time><name>${esc(w.name)}</name>${w.note ? `<desc>${esc(w.note)}</desc>` : ''}</wpt>`);
   }
   if (points.length) {
-    out.push(`  <trk><name>${esc(name)}</name><trkseg>`);
+    out.push(`  <trk><name>${esc(name)}</name>${d}<trkseg>`);
     for (const p of points) {
       out.push(`    <trkpt lat="${p.lat.toFixed(7)}" lon="${p.lon.toFixed(7)}"><time>${new Date(p.ts).toISOString()}</time>${p.speed_kn != null ? `<extensions><speed_kn>${Number(p.speed_kn).toFixed(2)}</speed_kn></extensions>` : ''}</trkpt>`);
     }
@@ -204,3 +205,17 @@ export function catchesSummary(list) {
     .map((c) => [c.n > 0 ? c.n : '', c.name, c.kg > 0 ? `(${String(c.kg).replace('.', ',')} kg)` : ''].filter(Boolean).join(' '))
     .join(' · ');
 }
+
+// ---- v0.3 : carte des prises (mêmes règles que l'appli)
+/** Poids pris (kg) : toutes espèces, ou une seule si speciesName est donné. */
+export function catchWeight(list, speciesName) {
+  return cleanCatches(list)
+    .filter((c) => !speciesName || c.name === speciesName)
+    .reduce((s, c) => s + (c.kg > 0 ? c.kg : 0), 0);
+}
+/** Rayon du rond (px) : surface proportionnelle au poids (36 px pour le plus gros, 6 px minimum). */
+export function catchRadius(kg, maxKg) {
+  if (!(kg > 0) || !(maxKg > 0)) return 7;
+  return Math.max(6, 36 * Math.sqrt(kg / maxKg));
+}
+export const kgText = (kg) => `${String(Math.round(kg * 10) / 10).replace('.', ',')} kg`;

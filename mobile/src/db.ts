@@ -75,9 +75,13 @@ db.execSync(`
   CREATE TABLE IF NOT EXISTS shared_photos (id TEXT PRIMARY KEY, trip_id TEXT NOT NULL, path TEXT NOT NULL);
 `);
 
-// v0.2 : colonne « prises » sur les sorties (ajoutée aux bases déjà existantes)
+// Colonnes ajoutées aux bases déjà existantes (v0.2 : prises ; v0.3 : description)
 const tripCols = db.getAllSync<{ name: string }>('PRAGMA table_info(trips)').map((c) => c.name);
 if (!tripCols.includes('catches')) db.execSync(`ALTER TABLE trips ADD COLUMN catches TEXT NOT NULL DEFAULT '[]'`);
+if (!tripCols.includes('description')) db.execSync('ALTER TABLE trips ADD COLUMN description TEXT');
+if (!tripCols.includes('meta_edited_at')) db.execSync('ALTER TABLE trips ADD COLUMN meta_edited_at INTEGER');
+const sharedCols = db.getAllSync<{ name: string }>('PRAGMA table_info(shared_trips)').map((c) => c.name);
+if (!sharedCols.includes('description')) db.execSync('ALTER TABLE shared_trips ADD COLUMN description TEXT');
 
 export const uuid = () => Crypto.randomUUID();
 
@@ -103,13 +107,31 @@ export function setMetaJSON(key: string, value: unknown): void {
   setMeta(key, JSON.stringify(value));
 }
 
-// ---------------------------------------------------------------- réglages
-export function getThresholds(): Thresholds {
-  const v = Number(getMeta('peche_max_kn'));
-  return { arretMax: DEFAULT_THRESHOLDS.arretMax, pecheMax: v > 1 ? v : DEFAULT_THRESHOLDS.pecheMax };
+// ---------------------------------------------------------------- réglages communs
+// Les seuils pêche / route sont réglés par l'administrateur sur le site (même
+// valeur pour tout le monde) ; l'appli garde la dernière valeur reçue.
+export type AppConfig = {
+  arret_max_kn: number;
+  peche_max_kn: number;
+  latest_version: string | null;
+  android_url: string | null;
+  ios_url: string | null;
+  update_message: string | null;
+};
+export function getAppConfig(): AppConfig | null {
+  return getMetaJSON<AppConfig | null>('app_config', null);
 }
-export function setPecheMax(kn: number): void {
-  setMeta('peche_max_kn', String(kn));
+export function setAppConfig(c: AppConfig): void {
+  setMetaJSON('app_config', c);
+}
+export function getThresholds(): Thresholds {
+  const c = getAppConfig();
+  const a = Number(c?.arret_max_kn);
+  const p = Number(c?.peche_max_kn);
+  return {
+    arretMax: Number.isFinite(a) && a >= 0 ? a : DEFAULT_THRESHOLDS.arretMax,
+    pecheMax: Number.isFinite(p) && p > 0 ? p : DEFAULT_THRESHOLDS.pecheMax,
+  };
 }
 
 export type Species = { id: number; name: string };
@@ -129,17 +151,19 @@ export function getSpecies(): Species[] {
 export type TripRow = {
   id: string;
   name: string | null;
+  description: string | null;
   started_at: number;
   ended_at: number | null;
   synced: number;
   catches: string;
+  meta_edited_at: number | null;
 };
 
 export function createTrip(): TripRow {
   const now = Date.now();
   const d = new Date(now);
   const name = `Sortie du ${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}`;
-  const trip: TripRow = { id: uuid(), name, started_at: now, ended_at: null, synced: 0, catches: '[]' };
+  const trip: TripRow = { id: uuid(), name, description: null, started_at: now, ended_at: null, synced: 0, catches: '[]', meta_edited_at: null };
   db.runSync(
     'INSERT INTO trips (id, name, started_at, ended_at, synced, catches) VALUES (?, ?, ?, NULL, 0, ?)',
     trip.id,
@@ -154,8 +178,26 @@ export function endTrip(id: string): void {
   db.runSync('UPDATE trips SET ended_at = ?, synced = 0 WHERE id = ?', Date.now(), id);
 }
 
-export function renameTrip(id: string, name: string): void {
-  db.runSync('UPDATE trips SET name = ?, synced = 0 WHERE id = ?', name, id);
+/** Nom + description, avec l'heure de modification (la plus récente gagne face au site). */
+export function setTripDetails(id: string, name: string, description: string | null): void {
+  const prev = db.getFirstSync<{ meta_edited_at: number | null }>('SELECT meta_edited_at FROM trips WHERE id = ?', id);
+  const edited = Math.max(Date.now(), (prev?.meta_edited_at ?? 0) + 1);
+  db.runSync(
+    'UPDATE trips SET name = ?, description = ?, meta_edited_at = ?, synced = 0 WHERE id = ?',
+    name,
+    description,
+    edited,
+    id,
+  );
+}
+
+/** Nom / description corrigés sur le site : on les récupère s'ils sont plus récents. */
+export function applyServerDetails(id: string, name: string | null, description: string | null, editedMs: number | null): boolean {
+  if (editedMs == null) return false;
+  const cur = db.getFirstSync<{ meta_edited_at: number | null }>('SELECT meta_edited_at FROM trips WHERE id = ? AND deleted = 0', id);
+  if (!cur || (cur.meta_edited_at ?? 0) >= editedMs) return false;
+  db.runSync('UPDATE trips SET name = ?, description = ?, meta_edited_at = ? WHERE id = ?', name, description, editedMs, id);
+  return true;
 }
 
 export function setTripCatches(id: string, catches: Catch[]): void {
@@ -175,7 +217,7 @@ export type TripListRow = TripRow & { n_points: number; n_unsynced: number; n_ph
 
 export function listTrips(): TripListRow[] {
   return db.getAllSync(
-    `SELECT t.id, t.name, t.started_at, t.ended_at, t.synced, t.catches,
+    `SELECT t.id, t.name, t.description, t.started_at, t.ended_at, t.synced, t.catches, t.meta_edited_at,
             (SELECT COUNT(*) FROM points p WHERE p.trip_id = t.id) AS n_points,
             (SELECT COUNT(*) FROM points p WHERE p.trip_id = t.id AND p.synced = 0) AS n_unsynced,
             (SELECT COUNT(*) FROM photos f WHERE f.trip_id = t.id AND f.deleted = 0) AS n_photos
@@ -187,9 +229,17 @@ export function listTrips(): TripListRow[] {
 
 export function getTrip(id: string): TripRow | null {
   return db.getFirstSync<TripRow>(
-    'SELECT id, name, started_at, ended_at, synced, catches FROM trips WHERE id = ? AND deleted = 0',
+    'SELECT id, name, description, started_at, ended_at, synced, catches, meta_edited_at FROM trips WHERE id = ? AND deleted = 0',
     id,
   );
+}
+
+/** Ce qui reste à envoyer en ligne pour une sortie. */
+export function tripUploadState(id: string): { trip: boolean; points: number; photos: number } {
+  const t = db.getFirstSync<{ synced: number }>('SELECT synced FROM trips WHERE id = ?', id);
+  const p = db.getFirstSync<{ n: number }>('SELECT COUNT(*) AS n FROM points WHERE trip_id = ? AND synced = 0', id);
+  const f = db.getFirstSync<{ n: number }>('SELECT COUNT(*) AS n FROM photos WHERE trip_id = ? AND (synced = 0 OR deleted = 1)', id);
+  return { trip: !!t && t.synced === 0, points: p?.n ?? 0, photos: f?.n ?? 0 };
 }
 
 export function getTripCatches(id: string): Catch[] {
@@ -295,6 +345,7 @@ export type SharedTripRow = {
   started_at: number;
   ended_at: number | null;
   catches: string;
+  description: string | null;
   points_loaded_for: number | null;
 };
 
@@ -332,8 +383,8 @@ export function replaceSharedTrips(
     for (const t of trips) {
       const prev = db.getFirstSync<{ points_loaded_for: number | null }>('SELECT points_loaded_for FROM shared_trips WHERE id = ?', t.id);
       db.runSync(
-        `INSERT OR REPLACE INTO shared_trips (id, owner_id, owner_pseudo, name, started_at, ended_at, catches, points_loaded_for)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT OR REPLACE INTO shared_trips (id, owner_id, owner_pseudo, name, started_at, ended_at, catches, description, points_loaded_for)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         t.id,
         t.owner_id,
         t.owner_pseudo,
@@ -341,6 +392,7 @@ export function replaceSharedTrips(
         t.started_at,
         t.ended_at,
         t.catches,
+        t.description,
         prev?.points_loaded_for ?? null,
       );
       // points à (re)charger si jamais chargés ou si la sortie était encore en cours
@@ -378,10 +430,27 @@ export function countUnsynced(): number {
   return r?.n ?? 0;
 }
 
-export function unsyncedTrips() {
-  return db.getAllSync<TripRow & { deleted: number }>(
-    'SELECT id, name, started_at, ended_at, synced, deleted, catches FROM trips WHERE synced = 0',
+/** Les sorties dont des points ou photos restent à envoyer sont renvoyées aussi (nombres attendus à jour). */
+export function markTripsWithPendingChildren(): void {
+  db.runSync(
+    `UPDATE trips SET synced = 0
+      WHERE deleted = 0 AND synced = 1
+        AND (EXISTS (SELECT 1 FROM points p WHERE p.trip_id = trips.id AND p.synced = 0)
+          OR EXISTS (SELECT 1 FROM photos f WHERE f.trip_id = trips.id AND f.deleted = 0 AND f.synced = 0))`,
   );
+}
+
+export function unsyncedTrips() {
+  return db.getAllSync<TripRow & { deleted: number; n_points: number; n_photos: number }>(
+    `SELECT t.id, t.name, t.description, t.started_at, t.ended_at, t.synced, t.deleted, t.catches, t.meta_edited_at,
+            (SELECT COUNT(*) FROM points p WHERE p.trip_id = t.id) AS n_points,
+            (SELECT COUNT(*) FROM photos f WHERE f.trip_id = t.id AND f.deleted = 0) AS n_photos
+       FROM trips t WHERE t.synced = 0`,
+  );
+}
+
+export function ownTripIds(): string[] {
+  return db.getAllSync<{ id: string }>('SELECT id FROM trips WHERE deleted = 0').map((r) => r.id);
 }
 export function markTripSynced(id: string) {
   db.runSync('UPDATE trips SET synced = 1 WHERE id = ?', id);
@@ -436,10 +505,4 @@ export function purgeWaypoint(id: string) {
 export function tripIsKnownOnline(id: string): boolean {
   const r = db.getFirstSync<{ synced: number; deleted: number }>('SELECT synced, deleted FROM trips WHERE id = ?', id);
   return !!r && r.synced === 1 && r.deleted === 0;
-}
-export function tripEverSynced(id: string): boolean {
-  return getMeta('online_trip_' + id) === '1';
-}
-export function markTripEverSynced(id: string) {
-  setMeta('online_trip_' + id, '1');
 }

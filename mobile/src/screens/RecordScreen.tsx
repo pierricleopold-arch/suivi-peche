@@ -1,14 +1,31 @@
 // Écran principal : carte, bouton Démarrer/Arrêter, bouton « Marquer un point ».
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, Linking, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Alert, AppState, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import * as Location from 'expo-location';
 import { COLORS } from '../config';
 import * as db from '../db';
-import { computeStats, distanceM, fmt1, formatDuration, formatTime, METERS_PER_NM, REGIMES, type TrackPoint } from '../geo';
-import MapView, { type MapHandle, type MapPoint, type MapWaypoint } from '../map/MapView';
+import {
+  catchesSummary,
+  catchRadius,
+  catchWeight,
+  cleanCatches,
+  computeStats,
+  distanceM,
+  fishingCenter,
+  fmt1,
+  formatDateTime,
+  formatDuration,
+  formatTime,
+  METERS_PER_NM,
+  parseCatches,
+  REGIMES,
+  type TrackPoint,
+} from '../geo';
+import MapView, { type MapCatch, type MapHandle, type MapPoint, type MapWaypoint } from '../map/MapView';
 import { getSharedWaypoints } from '../sync';
-import { currentRegime, isRecordingRunning, requestPermissions, resumeTrip, startTrip, stopTrip } from '../tracking';
-import { Btn } from '../components/ui';
+import { currentRegime, isRecordingRunning, resumeTrip, startTrip, stopTrip } from '../tracking';
+import { ensureGpsReady } from '../gpsReady';
+import { Btn, CloseButton } from '../components/ui';
 import WaypointModal from '../components/WaypointModal';
 import type { TripRef } from '../components/TripSheet';
 
@@ -16,6 +33,7 @@ type Props = {
   viewTrip: TripRef | null; // sortie passée à afficher (choisie dans « Sorties »)
   onClearView: () => void;
   onTripEnded: (tripId: string) => void; // ouvre la fiche de la sortie (prises, photos)
+  onOpenTrip: (t: TripRef) => void; // depuis la carte des prises
   focus: { lat: number; lon: number; key: number } | null; // point à centrer (choisi dans « Points »)
   dataVersion: number; // change quand les points ont été modifiés ailleurs
   onDataChanged: () => void;
@@ -23,7 +41,45 @@ type Props = {
 
 const toMap = (pts: TrackPoint[]): MapPoint[] => pts.map((p) => [p.lat, p.lon, p.speed_kn, p.ts]);
 
-export default function RecordScreen({ viewTrip, onClearView, onTripEnded, focus, dataVersion, onDataChanged }: Props) {
+const TOTAL_COLOR = '#E63946';
+const SPECIES_COLORS = ['#E63946', '#2A9D8F', '#8E44AD', '#E9A23B', '#1D3557', '#6A994E', '#D62828', '#457B9D'];
+const speciesColor = (name: string) => {
+  const i = db.getSpecies().findIndex((s) => s.name === name);
+  return SPECIES_COLORS[(i < 0 ? name.length : i) % SPECIES_COLORS.length];
+};
+
+/** Un rond par sortie avec des prises, au centre des zones pêchées. */
+function buildCatchCircles(species: string | null): MapCatch[] {
+  const th = db.getThresholds();
+  const items: Omit<MapCatch, 'r'>[] = [];
+  const add = (id: string, shared: boolean, name: string | null, started: number, owner: string | null, catchesJson: string, pts: TrackPoint[]) => {
+    const catches = cleanCatches(parseCatches(catchesJson));
+    if (!catches.length) return;
+    if (species && !catches.some((c) => c.name === species)) return;
+    const ctr = fishingCenter(pts, th);
+    if (!ctr) return;
+    const kg = catchWeight(catches, species);
+    const shown = species ? catches.filter((c) => c.name === species) : catches;
+    items.push({
+      id,
+      shared,
+      lat: ctr.lat,
+      lon: ctr.lon,
+      kg,
+      kgText: kg > 0 ? `${fmt1(kg)} kg` : '',
+      color: species ? speciesColor(species) : TOTAL_COLOR,
+      title: name ?? 'Sortie',
+      sub: formatDateTime(started) + (owner ? ` · @${owner}` : ''),
+      detail: catchesSummary(shown) || 'Poids non renseigné',
+    });
+  };
+  for (const t of db.listTrips()) add(t.id, false, t.name, t.started_at, null, t.catches, db.getTripPoints(t.id));
+  for (const t of db.listSharedTrips()) add(t.id, true, t.name, t.started_at, t.owner_pseudo, t.catches, db.getSharedTripPoints(t.id));
+  const maxKg = Math.max(0, ...items.map((i) => i.kg));
+  return items.map((i) => ({ ...i, r: catchRadius(i.kg, maxKg) }));
+}
+
+export default function RecordScreen({ viewTrip, onClearView, onTripEnded, onOpenTrip, focus, dataVersion, onDataChanged }: Props) {
   const viewTripId = viewTrip?.id ?? null;
   const map = useRef<MapHandle>(null);
   const mapReady = useRef(false);
@@ -39,6 +95,11 @@ export default function RecordScreen({ viewTrip, onClearView, onTripEnded, focus
   const [base, setBase] = useState<'osm' | 'ocean'>('osm');
   const [seamarks, setSeamarks] = useState(true);
   const [wp, setWp] = useState<{ lat: number; lon: number; name: string } | null>(null);
+  const [catchesOn, setCatchesOn] = useState(false);
+  const [catchSpecies, setCatchSpecies] = useState<string | null>(null); // null = toutes espèces (poids total)
+  const [speciesPicker, setSpeciesPicker] = useState(false);
+  const pendingStart = useRef(false); // parti activer le GPS dans les réglages : on reprend au retour
+  const pendingMark = useRef(false);
   const lastTs = useRef(0);
   const lastPt = useRef<TrackPoint | null>(null);
   const lastFix = useRef<Location.LocationObject | null>(null);
@@ -203,7 +264,53 @@ export default function RecordScreen({ viewTrip, onClearView, onTripEnded, focus
     pushWaypoints();
     const th = db.getThresholds();
     map.current?.setThresholds(th.arretMax, th.pecheMax);
+    if (catchesOn) map.current?.setCatches(buildCatchCircles(catchSpecies));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dataVersion, pushWaypoints]);
+
+  // ------------------------------------------------------------- carte des prises
+  const applyCatches = (on: boolean, species: string | null, fit: boolean) => {
+    if (!on) {
+      map.current?.showCatches(false, false);
+      return true;
+    }
+    const list = buildCatchCircles(species);
+    if (list.length === 0) {
+      Alert.alert(
+        'Aucune prise à afficher',
+        species ? `Aucune sortie avec du ${species} pour l'instant.` : "Renseigne les prises dans la fiche d'une sortie (onglet Sorties).",
+      );
+      map.current?.setCatches([]);
+      map.current?.showCatches(false, false);
+      return false;
+    }
+    map.current?.setCatches(list);
+    map.current?.showCatches(true, fit);
+    return true;
+  };
+  const toggleCatches = () => {
+    if (catchesOn) {
+      applyCatches(false, catchSpecies, false);
+      setCatchesOn(false);
+      return;
+    }
+    if (applyCatches(true, catchSpecies, true)) {
+      setCatchesOn(true);
+      setFollow(false);
+      map.current?.setFollow(false);
+    }
+  };
+  const chooseSpecies = (sp: string | null) => {
+    setSpeciesPicker(false);
+    if (applyCatches(true, sp, true)) setCatchSpecies(sp);
+    else applyCatches(true, catchSpecies, false); // rien pour cette espèce : on garde l'affichage précédent
+  };
+  const speciesChoices = (() => {
+    if (!speciesPicker) return []; // calculé seulement quand la liste est ouverte
+    const names = new Set(db.getSpecies().map((s) => s.name));
+    for (const t of [...db.listTrips(), ...db.listSharedTrips()]) for (const c of cleanCatches(parseCatches(t.catches))) names.add(c.name);
+    return [...names];
+  })();
 
   useEffect(() => {
     if (focus && mapReady.current) {
@@ -231,32 +338,17 @@ export default function RecordScreen({ viewTrip, onClearView, onTripEnded, focus
     onDataChanged();
   };
 
+  // GPS coupé ou position refusée : l'appli propose de l'activer, puis démarre toute seule
   const onStart = async () => {
-    const perms = await requestPermissions();
-    if (!perms.foreground) {
-      Alert.alert('Localisation refusée', "L'appli a besoin du GPS pour enregistrer la trace.", [
-        { text: 'Annuler', style: 'cancel' },
-        { text: 'Ouvrir les réglages', onPress: () => Linking.openSettings() },
-      ]);
+    const r = await ensureGpsReady({ background: true });
+    if (r.status === 'settings') {
+      pendingStart.current = true; // on reprend au retour des réglages
       return;
     }
-    if (!perms.background) {
-      const how =
-        Platform.OS === 'ios'
-          ? 'Réglages > Suivi pêche > Position > « Toujours ».'
-          : 'Paramètres > Applis > Suivi pêche > Autorisations > Position > « Toujours autoriser ».';
-      Alert.alert(
-        'Autorisation « Toujours » conseillée',
-        `Sans elle, la trace risque de s'arrêter quand l'écran est verrouillé.\n\n${how}`,
-        [
-          { text: 'Ouvrir les réglages', onPress: () => Linking.openSettings() },
-          { text: 'Démarrer quand même', onPress: () => doStart(false) },
-        ],
-      );
-      return;
-    }
-    doStart(true);
+    if (r.status === 'ok') doStart(r.background);
   };
+  const onStartRef = useRef(onStart);
+  onStartRef.current = onStart;
 
   const onStop = () => {
     Alert.alert('Terminer la sortie ?', undefined, [
@@ -283,9 +375,13 @@ export default function RecordScreen({ viewTrip, onClearView, onTripEnded, focus
       lat = lastFix.current.coords.latitude;
       lon = lastFix.current.coords.longitude;
     } else {
+      const ready = await ensureGpsReady({ background: false });
+      if (ready.status === 'settings') {
+        pendingMark.current = true;
+        return;
+      }
+      if (ready.status !== 'ok') return;
       try {
-        const perm = await Location.requestForegroundPermissionsAsync();
-        if (perm.status !== 'granted') return;
         const loc = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
         lat = loc.coords.latitude;
         lon = loc.coords.longitude;
@@ -298,6 +394,24 @@ export default function RecordScreen({ viewTrip, onClearView, onTripEnded, focus
     const d = new Date();
     setWp({ lat, lon, name: `Point ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}` });
   };
+
+  const onMarkRef = useRef(onMark);
+  onMarkRef.current = onMark;
+
+  // retour des réglages (GPS activé ?) : reprendre ce qu'on voulait faire
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (st) => {
+      if (st !== 'active') return;
+      if (pendingStart.current) {
+        pendingStart.current = false;
+        setTimeout(() => onStartRef.current(), 500);
+      } else if (pendingMark.current) {
+        pendingMark.current = false;
+        setTimeout(() => onMarkRef.current(), 500);
+      }
+    });
+    return () => sub.remove();
+  }, []);
 
   const saveWp = (name: string, note: string | null) => {
     if (!wp) return;
@@ -317,6 +431,7 @@ export default function RecordScreen({ viewTrip, onClearView, onTripEnded, focus
         onReady={onMapReady}
         onFollowChange={setFollow}
         onLongPress={(lat, lon) => setWp({ lat, lon, name: 'Nouveau point' })}
+        onTripPress={(id, shared) => onOpenTrip({ id, shared })}
       />
 
       {/* Bandeau d'état */}
@@ -380,7 +495,47 @@ export default function RecordScreen({ viewTrip, onClearView, onTripEnded, focus
             <Text style={styles.pillText}>⤢ Trace</Text>
           </Pressable>
         ) : null}
+        <Pressable style={[styles.pill, catchesOn && styles.pillCatch]} onPress={toggleCatches}>
+          <Text style={[styles.pillText, catchesOn && styles.pillTextOn]}>🐟 Prises</Text>
+        </Pressable>
+        {catchesOn && (
+          <Pressable style={styles.pill} onPress={() => setSpeciesPicker(true)}>
+            <Text style={styles.pillText} numberOfLines={1}>
+              {catchSpecies ?? 'Toutes espèces'} ▾
+            </Text>
+          </Pressable>
+        )}
       </View>
+
+      {catchesOn && (
+        <View style={styles.catchLegend} pointerEvents="none">
+          <Text style={styles.catchLegendText}>
+            Surface du rond ∝ poids {catchSpecies ? `de ${catchSpecies}` : 'total'} · placé au centre des zones pêchées
+          </Text>
+        </View>
+      )}
+
+      {/* Choix de l'espèce pour la carte des prises */}
+      <Modal visible={speciesPicker} transparent animationType="fade" onRequestClose={() => setSpeciesPicker(false)}>
+        <Pressable style={styles.pickerBackdrop} onPress={() => setSpeciesPicker(false)}>
+          <Pressable style={styles.pickerCard} onPress={() => undefined}>
+            <View style={styles.pickerHead}>
+              <Text style={styles.pickerTitle}>Carte des prises</Text>
+              <CloseButton onPress={() => setSpeciesPicker(false)} />
+            </View>
+            <ScrollView style={{ maxHeight: 360 }}>
+              {[null, ...speciesChoices].map((sp) => (
+                <Pressable key={sp ?? '__total'} onPress={() => chooseSpecies(sp)} style={[styles.pickerRow, catchSpecies === sp && styles.pickerRowOn]}>
+                  <View style={[styles.pickerDot, { backgroundColor: sp ? speciesColor(sp) : TOTAL_COLOR }]} />
+                  <Text style={[styles.pickerText, catchSpecies === sp && { color: '#fff' }]}>
+                    {sp ?? 'Toutes espèces (poids total)'}
+                  </Text>
+                </Pressable>
+              ))}
+            </ScrollView>
+          </Pressable>
+        </Pressable>
+      </Modal>
 
       {/* Gros boutons du bas */}
       <View style={styles.bottom}>
@@ -460,5 +615,31 @@ const styles = StyleSheet.create({
   pillOn: { backgroundColor: COLORS.navy, borderColor: COLORS.navy },
   pillText: { fontSize: 13, fontWeight: '700', color: COLORS.text },
   pillTextOn: { color: '#fff' },
+  pillCatch: { backgroundColor: TOTAL_COLOR, borderColor: TOTAL_COLOR },
+  catchLegend: {
+    position: 'absolute',
+    left: 12,
+    right: 12,
+    bottom: 160,
+    alignItems: 'center',
+  },
+  catchLegendText: {
+    backgroundColor: 'rgba(255,255,255,0.92)',
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    fontSize: 12,
+    fontWeight: '700',
+    color: COLORS.text,
+    overflow: 'hidden',
+  },
+  pickerBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.45)', justifyContent: 'center', padding: 24 },
+  pickerCard: { backgroundColor: '#fff', borderRadius: 16, padding: 16 },
+  pickerHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 },
+  pickerTitle: { fontSize: 18, fontWeight: '800', color: COLORS.text },
+  pickerRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 12, paddingHorizontal: 10, borderRadius: 10 },
+  pickerRowOn: { backgroundColor: COLORS.navy },
+  pickerDot: { width: 16, height: 16, borderRadius: 8, borderWidth: 1, borderColor: '#13202B' },
+  pickerText: { fontSize: 16, fontWeight: '700', color: COLORS.text },
   bottom: { position: 'absolute', left: 12, right: 12, bottom: 12 },
 });

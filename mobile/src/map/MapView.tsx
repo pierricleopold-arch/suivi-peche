@@ -5,6 +5,19 @@ import { MAP_HTML } from './mapHtml';
 
 export type MapPoint = [number, number, number | null, number]; // [lat, lon, vitesse en nœuds, heure en ms]
 export type MapWaypoint = { id: string; name: string; lat: number; lon: number; shared?: boolean };
+export type MapCatch = {
+  id: string; // sortie
+  shared: boolean;
+  lat: number;
+  lon: number;
+  r: number; // rayon en px
+  kg: number;
+  kgText: string;
+  color: string;
+  title: string;
+  sub: string;
+  detail: string;
+};
 
 export type MapHandle = {
   setTrack: (pts: MapPoint[]) => void;
@@ -18,6 +31,8 @@ export type MapHandle = {
   setSeamarks: (on: boolean) => void;
   setThresholds: (arretMax: number, pecheMax: number) => void;
   setFarthest: (lat: number, lon: number, label: string) => void;
+  setCatches: (list: MapCatch[]) => void;
+  showCatches: (on: boolean, fitAll: boolean) => void;
 };
 
 type Props = {
@@ -26,9 +41,10 @@ type Props = {
   onLongPress?: (lat: number, lon: number) => void;
   onFollowChange?: (follow: boolean) => void;
   onWaypointPress?: (id: string) => void;
+  onTripPress?: (id: string, shared: boolean) => void;
 };
 
-export default function MapView({ ref, onReady, onLongPress, onFollowChange, onWaypointPress }: Props) {
+export default function MapView({ ref, onReady, onLongPress, onFollowChange, onWaypointPress, onTripPress }: Props) {
   // (WebView<{}> : contourne un défaut de typage de react-native-webview avec TypeScript 6)
   // eslint-disable-next-line @typescript-eslint/no-empty-object-type
   const web = useRef<WebView<{}>>(null);
@@ -50,10 +66,12 @@ export default function MapView({ ref, onReady, onLongPress, onFollowChange, onW
     setSeamarks: (on) => call('setSeamarks', on),
     setThresholds: (a, p) => call('setThresholds', a, p),
     setFarthest: (lat, lon, label) => call('setFarthest', lat, lon, label),
+    setCatches: (list) => call('setCatches', list),
+    showCatches: (on, fitAll) => call('showCatches', on, fitAll),
   }));
 
   const onMessage = (e: WebViewMessageEvent) => {
-    let msg: { type?: string; lat?: number; lon?: number; value?: boolean; id?: string };
+    let msg: { type?: string; lat?: number; lon?: number; value?: boolean; id?: string; shared?: boolean };
     try {
       msg = JSON.parse(e.nativeEvent.data);
     } catch {
@@ -63,6 +81,7 @@ export default function MapView({ ref, onReady, onLongPress, onFollowChange, onW
     else if (msg.type === 'longpress' && msg.lat != null && msg.lon != null) onLongPress?.(msg.lat, msg.lon);
     else if (msg.type === 'follow') onFollowChange?.(!!msg.value);
     else if (msg.type === 'waypoint' && msg.id) onWaypointPress?.(msg.id);
+    else if (msg.type === 'trip' && msg.id) onTripPress?.(msg.id, !!msg.shared);
   };
 
   return (

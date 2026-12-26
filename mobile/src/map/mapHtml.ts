@@ -35,6 +35,7 @@ const MAP_SCRIPT = `
   var dotLayer = L.layerGroup().addTo(map);
   var markLayer = L.layerGroup().addTo(map);
   var wpLayer = L.layerGroup().addTo(map);
+  var catchLayer = L.layerGroup();
   var posMarker = null, accCircle = null;
   var follow = true;
   var lastPt = null, lastMode = null, currentLine = null, allPts = [], raw = [];
@@ -112,6 +113,35 @@ const MAP_SCRIPT = `
       mk.on('click', function () { post({ type: 'waypoint', id: w.id }); });
     });
   }
+  // Carte des prises : un rond par sortie, surface proportionnelle au poids
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+  function setCatches(list) {
+    catchLayer.clearLayers();
+    var many = (list || []).length > 25;
+    // les plus gros d'abord : les petits ronds restent dessus, donc touchables
+    (list || []).slice().sort(function (a, b) { return b.r - a.r; }).forEach(function (c) {
+      var mk = L.circleMarker([c.lat, c.lon], {
+        radius: c.r, color: '#13202B', weight: 1.5, fillColor: c.color, fillOpacity: c.kg > 0 ? 0.55 : 0.2, dashArray: c.kg > 0 ? null : '3 3'
+      }).addTo(catchLayer);
+      if (!many && c.kg > 0) mk.bindTooltip(c.kgText, { permanent: true, direction: 'center', className: 'catch-label' });
+      mk.on('click', function () {
+        L.popup({ autoPan: true })
+          .setLatLng([c.lat, c.lon])
+          .setContent('<b>' + esc(c.title) + '</b><br>' + esc(c.sub) + '<br>' + esc(c.detail) +
+                      '<br><a href="#" class="open-trip" data-trip="' + esc(c.id) + '" data-shared="' + (c.shared ? '1' : '0') + '">Ouvrir la sortie</a>')
+          .openOn(map);
+      });
+    });
+  }
+  function showCatches(on, fitAll) {
+    if (on) {
+      catchLayer.addTo(map);
+      var b = [];
+      catchLayer.eachLayer(function (l) { b.push(l.getLatLng()); });
+      if (fitAll && b.length) map.fitBounds(L.latLngBounds(b), { paddingTopLeft: [40, 160], paddingBottomRight: [120, 210], maxZoom: 13 }); // place laissée aux boutons de l'écran
+    } else map.removeLayer(catchLayer);
+  }
+
   function centerOn(lat, lon, zoom) { follow = false; map.setView([lat, lon], zoom || 15); }
   function setFollow(v) {
     follow = !!v;
@@ -126,13 +156,24 @@ const MAP_SCRIPT = `
   }
   function setSeamarks(on) { if (on) seamarks.addTo(map); else map.removeLayer(seamarks); }
 
+  // lien « Ouvrir la sortie » dans les bulles de la carte des prises
+  document.addEventListener('click', function (e) {
+    var a = e.target && e.target.closest ? e.target.closest('.open-trip') : null;
+    if (!a) return;
+    e.preventDefault();
+    map.closePopup();
+    post({ type: 'trip', id: a.getAttribute('data-trip'), shared: a.getAttribute('data-shared') === '1' });
+  });
+
   map.on('dragstart', function () { if (follow) { follow = false; post({ type: 'follow', value: false }); } });
   map.on('contextmenu', function (e) { post({ type: 'longpress', lat: e.latlng.lat, lon: e.latlng.lng }); });
 
   window.app = {
     setTrack: setTrack, appendTrack: appendTrack, fit: fit, setPosition: setPosition,
     setWaypoints: setWaypoints, centerOn: centerOn, setFollow: setFollow,
-    setBase: setBase, setSeamarks: setSeamarks, setThresholds: setThresholds, setFarthest: setFarthest, _map: map
+    setBase: setBase, setSeamarks: setSeamarks, setThresholds: setThresholds, setFarthest: setFarthest,
+    setCatches: setCatches, showCatches: showCatches,
+    _map: map
   };
   post({ type: 'ready' });
 })();
@@ -151,6 +192,10 @@ export const MAP_HTML = `<!DOCTYPE html>
   .far-icon { color: #F2B705; font-size: 26px; line-height: 26px; text-align: center;
               text-shadow: 0 0 3px #13202B, 0 0 2px #13202B; }
   .leaflet-popup-content { font: 14px -apple-system, Roboto, sans-serif; margin: 8px 12px; }
+  .leaflet-popup-content a { font-weight: 700; color: #1F6FEB; }
+  .catch-label { background: transparent; border: none; box-shadow: none; font: 800 11px -apple-system, Roboto, sans-serif;
+                 color: #13202B; text-shadow: 0 0 3px #fff, 0 0 3px #fff; }
+  .catch-label:before { display: none; }
   .leaflet-control-attribution { font-size: 9px; }
 </style>
 </head><body>

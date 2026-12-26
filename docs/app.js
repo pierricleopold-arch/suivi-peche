@@ -1,5 +1,5 @@
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
-import * as A from './analyse.js';
+import * as A from './analyse.js?v=0.3';
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
 
 const $ = (s) => document.querySelector(s);
@@ -13,6 +13,13 @@ function toast(msg) {
   show(t);
   clearTimeout(toast.timer);
   toast.timer = setTimeout(() => show(t, false), 3500);
+}
+// « ✓ Enregistré » affiché quelques secondes à côté d'un bouton Valider
+function flash(sel) {
+  const el = $(sel);
+  show(el);
+  clearTimeout(el._timer);
+  el._timer = setTimeout(() => show(el, false), 2500);
 }
 
 function download(fileName, content, type) {
@@ -35,21 +42,17 @@ const state = {
   species: [],
   members: new Map(), // id -> { pseudo, phone, email }
   selected: null,
+  selectedSig: '',
   points: [],
   speeds: [],
-  thresholds: loadThresholds(),
+  // seuils communs à toutes les applis (table app_config, réglés ici par l'admin)
+  thresholds: { arretMax: 0.5, pecheMax: 8 },
+  config: null, // ligne app_config (seuils + version de l'appli)
+  counts: new Map(), // trip_id -> { points, photos } déjà arrivés sur le serveur
+  centers: null, // trip_id -> centre des zones pêchées (carte des prises), chargé à la demande
+  catchesOn: false,
+  editing: false,
 };
-
-function loadThresholds() {
-  try {
-    const t = JSON.parse(localStorage.getItem('seuils_v2') || 'null');
-    if (t && t.arretMax >= 0 && t.pecheMax > 0) return t;
-  } catch { /* stockage indisponible */ }
-  return { arretMax: 0.5, pecheMax: 8 };
-}
-function saveThresholds() {
-  try { localStorage.setItem('seuils_v2', JSON.stringify(state.thresholds)); } catch { /* pas grave */ }
-}
 
 const pseudoOf = (userId) => {
   const m = state.members.get(userId);
@@ -115,37 +118,61 @@ function pointPopup(i) {
   return `<b>${d}</b> — ${s == null ? '?' : f1(s)} nd<br>${mode}<br><small>${A.formatLatLon(p.lat, p.lon)}</small>`;
 }
 
-// ------------------------------------------------------------------ seuils
-$('#t-arret').value = state.thresholds.arretMax;
-$('#t-peche').value = state.thresholds.pecheMax;
+// ------------------------------------------------------------------ seuils (communs à tout le monde)
+const thInputs = () => [parseFloat($('#t-arret').value), parseFloat($('#t-peche').value)];
+function showThresholds() {
+  $('#t-arret').value = state.thresholds.arretMax;
+  $('#t-peche').value = state.thresholds.pecheMax;
+  thresholdsDirty();
+}
+function thresholdsDirty() {
+  const [a, p] = thInputs();
+  const dirty = a !== state.thresholds.arretMax || p !== state.thresholds.pecheMax;
+  show($('#t-save'), dirty && state.admin);
+  return dirty;
+}
+async function saveThresholds() {
+  if (!state.admin || !thresholdsDirty()) return;
+  const [a, p] = thInputs();
+  if (!(a >= 0) || !(p > a) || p > 60) {
+    toast('Seuils invalides : il faut 0 ≤ arrêt < pêche (en nœuds)');
+    return;
+  }
+  const { data, error } = await sb.from('app_config')
+    .update({ arret_max_kn: a, peche_max_kn: p, updated_at: new Date().toISOString() })
+    .eq('id', 1).select();
+  if (error) return toast('Erreur : ' + error.message);
+  if (!data?.length) return toast('Non enregistré : as-tu lancé supabase/v03.sql ? (ou ce compte n’est pas administrateur)');
+  state.config = data[0];
+  state.thresholds = { arretMax: a, pecheMax: p };
+  showThresholds();
+  flash('#t-ok');
+  toast('✓ Seuils enregistrés pour tout le monde : les applis les reçoivent à leur prochaine synchronisation');
+  if (state.selected) renderTrip(false);
+  if (state.catchesOn) { state.centers = null; renderCatchMap(false); } // centres recalculés avec le nouveau seuil
+}
 for (const id of ['#t-arret', '#t-peche']) {
-  $(id).addEventListener('change', () => {
-    const a = parseFloat($('#t-arret').value);
-    const p = parseFloat($('#t-peche').value);
-    if (!(a >= 0) || !(p > a)) {
-      toast('Seuils invalides : il faut 0 ≤ arrêt < pêche');
-      return;
-    }
-    state.thresholds = { arretMax: a, pecheMax: p };
-    saveThresholds();
-    if (state.selected) renderTrip(false);
+  $(id).addEventListener('input', thresholdsDirty);
+  $(id).addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') saveThresholds();
+    if (e.key === 'Escape') showThresholds();
   });
 }
+$('#t-save').addEventListener('click', saveThresholds);
+showThresholds(); // valeurs par défaut en attendant celles du serveur
 
 // ------------------------------------------------------------------ onglets et filtres
 document.querySelectorAll('.tab').forEach((b) =>
   b.addEventListener('click', () => {
     document.querySelectorAll('.tab').forEach((x) => x.classList.toggle('active', x === b));
-    for (const t of ['trips', 'points', 'members', 'species']) show($(`#${t}-panel`), b.dataset.tab === t);
+    for (const t of ['trips', 'points', 'members', 'species', 'app']) show($(`#${t}-panel`), b.dataset.tab === t);
   }),
 );
-for (const id of ['#search', '#f-member', '#f-from', '#f-to', '#f-species']) {
-  $(id).addEventListener('input', () => { renderTripList(); renderWaypoints(); });
-}
+const onFilters = () => { renderTripList(); renderWaypoints(); if (state.catchesOn) renderCatchMap(false); };
+for (const id of ['#search', '#f-member', '#f-from', '#f-to', '#f-species']) $(id).addEventListener('input', onFilters);
 $('#f-reset').addEventListener('click', () => {
   for (const id of ['#search', '#f-member', '#f-from', '#f-to', '#f-species']) $(id).value = '';
-  renderTripList();
-  renderWaypoints();
+  onFilters();
 });
 
 // ------------------------------------------------------------------ données
@@ -156,19 +183,41 @@ async function enterApp() {
   const { data: isAdmin } = await sb.rpc('is_admin');
   state.admin = isAdmin === true;
   document.querySelectorAll('.admin-only').forEach((el) => show(el, state.admin));
+  for (const id of ['#t-arret', '#t-peche']) $(id).disabled = !state.admin;
   $('#user-email').textContent = (state.admin ? '👑 ' : '') + state.user.email;
   if (!state.admin) toast('Ce compte n’est pas administrateur : seules ses sorties et celles qu’on lui a partagées sont visibles.');
   await loadAll();
 }
 
+const TRIP_COLS = 'id, name, description, started_at, ended_at, user_id, catches, expected_points, expected_photos';
+const TRIP_COLS_V02 = 'id, name, started_at, ended_at, user_id, catches';
+
 async function loadAll() {
-  const [trips, wps, photos, species] = await Promise.all([
-    sb.from('trips').select('id, name, started_at, ended_at, user_id, catches').order('started_at', { ascending: false }),
+  let [trips, wps, photos, species, cfg, counts] = await Promise.all([
+    sb.from('trips').select(TRIP_COLS).order('started_at', { ascending: false }),
     sb.from('waypoints').select('id, name, note, lat, lon, created_at, user_id').order('created_at', { ascending: false }),
     sb.from('photos').select('id, trip_id, path'),
     sb.from('species').select('id, name, position, active').order('position').order('name'),
+    sb.from('app_config').select('*').eq('id', 1).maybeSingle(),
+    sb.rpc('trip_counts'),
   ]);
+  if (trips.error && /description|expected_/.test(trips.error.message)) {
+    // base pas encore mise à jour : on affiche quand même les sorties
+    trips = await sb.from('trips').select(TRIP_COLS_V02).order('started_at', { ascending: false });
+    toast('La base n’est pas à jour : lance supabase/v03.sql dans Supabase.');
+  }
   for (const r of [trips, wps]) if (r.error) toast('Erreur : ' + r.error.message);
+
+  // réglages communs (sans écraser une saisie en cours)
+  if (cfg.data) {
+    const thDirty = thresholdsDirty();
+    const appDirty = appFormDirty();
+    state.config = cfg.data;
+    state.thresholds = { arretMax: Number(cfg.data.arret_max_kn), pecheMax: Number(cfg.data.peche_max_kn) };
+    if (!thDirty) showThresholds();
+    if (!appDirty) fillAppForm();
+  }
+  state.counts = new Map((counts.data || []).map((c) => [c.trip_id, { points: Number(c.n_points), photos: Number(c.n_photos) }]));
 
   // pseudos (et numéros pour l'administrateur)
   state.members = new Map();
@@ -224,7 +273,7 @@ function tripMatches(t) {
   const from = $('#f-from').value ? Date.parse($('#f-from').value + 'T00:00:00') : null;
   const to = $('#f-to').value ? Date.parse($('#f-to').value + 'T23:59:59') : null;
   const sp = $('#f-species').value;
-  if (q && !(t.name || '').toLowerCase().includes(q)) return false;
+  if (q && !`${t.name || ''} ${t.description || ''}`.toLowerCase().includes(q)) return false;
   if (member && t.user_id !== member) return false;
   if (from && t.started_ms < from) return false;
   if (to && t.started_ms > to) return false;
@@ -249,12 +298,24 @@ function renderTripList() {
     const dur = t.ended_ms ? A.formatDuration(t.ended_ms - t.started_ms) : 'en cours / non terminée';
     const prises = A.catchesSummary(t.catches);
     const nPh = state.photos.filter((p) => p.trip_id === t.id).length;
+    const up = uploadState(t);
     li.innerHTML = `<div class="t-name">${escapeHtml(t.name || 'Sortie')}<span class="tag member">@${escapeHtml(pseudoOf(t.user_id))}</span></div>
       <div class="t-sub">${A.formatDateTime(t.started_ms)} · ${dur}${nPh ? ` · 📷 ${nPh}` : ''}</div>
-      ${prises ? `<div class="t-catch">🐟 ${escapeHtml(prises)}</div>` : ''}`;
+      ${prises ? `<div class="t-catch">🐟 ${escapeHtml(prises)}</div>` : ''}
+      ${t.description ? `<div class="t-desc">${escapeHtml(t.description)}</div>` : ''}
+      ${up ? `<div class="t-upload" title="Le téléphone n’a pas encore tout envoyé ; ça se complète à sa prochaine synchronisation">${escapeHtml(up)}</div>` : ''}`;
     li.addEventListener('click', () => selectTrip(t.id));
     ul.appendChild(li);
   }
+}
+
+// Photos ou points annoncés par le téléphone mais pas encore arrivés
+function uploadState(t) {
+  const c = state.counts.get(t.id) || { points: 0, photos: 0 };
+  const parts = [];
+  if (t.expected_photos != null && c.photos < t.expected_photos) parts.push(`${c.photos}/${t.expected_photos} photo${t.expected_photos > 1 ? 's' : ''}`);
+  if (t.expected_points != null && c.points < t.expected_points) parts.push(`${c.points}/${t.expected_points} points`);
+  return parts.length ? `⏳ envoi incomplet (${parts.join(', ')})` : null;
 }
 
 async function fetchAllPoints(tripId) {
@@ -277,10 +338,12 @@ async function fetchAllPoints(tripId) {
 async function selectTrip(id) {
   const t = state.trips.find((x) => x.id === id);
   if (!t) return;
+  if (state.selected?.id !== id && !(await confirmLeaveEdit())) return;
   state.selected = t;
+  state.selectedSig = tripSig(t);
   renderTripList();
   show($('#details'));
-  $('#d-name').textContent = t.name || 'Sortie';
+  renderHead();
   $('#d-sub').textContent = 'Chargement…';
   $('#d-photos').innerHTML = '';
   try {
@@ -294,7 +357,8 @@ async function selectTrip(id) {
   setTimeout(() => map.invalidateSize(), 50);
 }
 
-function closeTrip() {
+async function closeTrip() {
+  if (!(await confirmLeaveEdit())) return;
   state.selected = null;
   state.points = [];
   state.speeds = [];
@@ -341,7 +405,7 @@ function renderTrip(fit) {
 
   // en-tête et stats
   const st = A.computeStats(pts, sp, th);
-  $('#d-sub').textContent = `@${pseudoOf(t.user_id)} · ${A.formatDateTime(t.started_ms)} · ${st.points} points GPS`;
+  $('#d-sub').textContent = `@${pseudoOf(t.user_id)} · ${A.formatDateTime(t.started_ms)}${t.ended_ms ? '' : ' · en cours / non terminée'} · ${st.points} points GPS`;
   $('#d-stats').innerHTML = [
     ['Durée', A.formatDuration(st.durationMs), ''],
     ['Distance', `${f1(st.distanceNm)} NM`, ''],
@@ -371,7 +435,7 @@ function renderTrip(fit) {
     b.addEventListener('click', fn);
     act.appendChild(b);
   };
-  btn('GPX', () => download(`${safeName(t.name)}.gpx`, A.toGPX({ name: t.name || 'Sortie', points: pts }), 'application/gpx+xml'));
+  btn('GPX', () => download(`${safeName(t.name)}.gpx`, A.toGPX({ name: t.name || 'Sortie', desc: gpxDesc(t), points: pts }), 'application/gpx+xml'));
   btn('CSV (Excel)', () => download(`${safeName(t.name)}.csv`, '\ufeff' + A.toCSV(pts, sp, th), 'text/csv;charset=utf-8'));
 
   drawChart(pts, sp, th);
@@ -405,8 +469,10 @@ const closeLightbox = () => { show($('#lightbox'), false); $('#lightbox-img').sr
 $('#lightbox-close').addEventListener('click', closeLightbox);
 $('#lightbox').addEventListener('click', (e) => { if (e.target.id === 'lightbox') closeLightbox(); });
 document.addEventListener('keydown', (e) => {
-  if (e.key !== 'Escape') return;
+  if (e.key !== 'Escape' || !$('#ask').classList.contains('hidden')) return;
   if (!$('#lightbox').classList.contains('hidden')) closeLightbox();
+  else if (e.target.closest?.('#d-form')) confirmLeaveEdit();
+  else if (e.target.closest?.('input, textarea, select')) return; // Échap dans un autre champ : rien
   else if (state.selected) closeTrip();
 });
 
@@ -548,13 +614,31 @@ function renderSpecies() {
     li.innerHTML = `<button class="icon-btn" data-a="up" title="Monter" ${i === 0 ? 'disabled' : ''}>↑</button>
       <button class="icon-btn" data-a="down" title="Descendre" ${i === state.species.length - 1 ? 'disabled' : ''}>↓</button>
       <input type="text" value="${escapeHtml(s.name)}" maxlength="40" />
+      <button class="btn small valid hidden" data-a="save" title="Enregistrer le nouveau nom">✓ Valider</button>
       <button class="icon-btn" data-a="toggle">${s.active ? 'Masquer' : 'Afficher'}</button>`;
-    li.querySelector('input').addEventListener('change', async (e) => {
-      const name = e.target.value.trim();
-      if (!name) return renderSpecies();
-      await speciesUpdate(s.id, { name });
+    const input = li.querySelector('input');
+    const saveBtn = li.querySelector('[data-a=save]');
+    const dirty = () => input.value.trim() !== s.name;
+    input.addEventListener('input', () => {
+      li.classList.toggle('dirty', dirty());
+      show(saveBtn, dirty() && input.value.trim() !== '');
     });
-    li.querySelector('[data-a=toggle]').addEventListener('click', () => speciesUpdate(s.id, { active: !s.active }));
+    const save = async () => {
+      const name = input.value.trim();
+      if (!name || !dirty()) return;
+      if (await speciesUpdate(s.id, { name })) toast(`✓ Enregistré : « ${name} »`);
+    };
+    saveBtn.addEventListener('click', save);
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') save();
+      if (e.key === 'Escape') {
+        input.value = s.name;
+        input.dispatchEvent(new Event('input'));
+      }
+    });
+    li.querySelector('[data-a=toggle]').addEventListener('click', async () => {
+      if (await speciesUpdate(s.id, { active: !s.active })) toast(`✓ Enregistré : ${s.name} ${s.active ? 'masquée' : 'affichée'}`);
+    });
     li.querySelector('[data-a=up]').addEventListener('click', () => speciesMove(i, -1));
     li.querySelector('[data-a=down]').addEventListener('click', () => speciesMove(i, 1));
     ul.appendChild(li);
@@ -563,8 +647,12 @@ function renderSpecies() {
 
 async function speciesUpdate(id, patch) {
   const { error } = await sb.from('species').update(patch).eq('id', id);
-  if (error) return toast('Erreur : ' + error.message);
+  if (error) {
+    toast(error.message.includes('duplicate') ? 'Cette espèce existe déjà.' : 'Erreur : ' + error.message);
+    return false;
+  }
   await reloadSpecies();
+  return true;
 }
 
 async function speciesMove(i, dir) {
@@ -578,6 +666,7 @@ async function speciesMove(i, dir) {
     }
   }
   await reloadSpecies();
+  toast('✓ Ordre enregistré');
 }
 
 async function reloadSpecies() {
@@ -602,4 +691,309 @@ $('#species-add').addEventListener('submit', async (e) => {
 // première session déjà ouverte ?
 sb.auth.getSession().then(({ data }) => {
   if (!data.session) show($('#login'));
+});
+
+// ------------------------------------------------------------------ nom et description (v0.3)
+const canEdit = (t) => state.admin || t.user_id === state.user?.id;
+const gpxDesc = (t) => [t.description, A.catchesSummary(t.catches) && 'Prises : ' + A.catchesSummary(t.catches)].filter(Boolean).join('\n');
+// ce qui, s'il change, mérite de redessiner la fiche ouverte
+const tripSig = (t) => {
+  const c = state.counts.get(t.id) || {};
+  return JSON.stringify([t.name, t.description, t.catches, t.ended_at, t.expected_points, t.expected_photos, c.points, c.photos]);
+};
+
+function renderHead() {
+  const t = state.selected;
+  if (!t) return;
+  $('#d-name').textContent = t.name || 'Sortie';
+  $('#d-desc').textContent = t.description || '';
+  show($('#d-desc'), !!t.description);
+  show($('#d-edit'), canEdit(t));
+  const up = uploadState(t);
+  $('#d-upload').textContent = up ? `${up} — le téléphone n’a pas encore tout envoyé, ça se complète à sa prochaine synchronisation` : '';
+  show($('#d-upload'), !!up);
+}
+
+function startEdit() {
+  const t = state.selected;
+  if (!t || !canEdit(t)) return;
+  state.editing = true;
+  $('#d-name-in').value = t.name || '';
+  $('#d-desc-in').value = t.description || '';
+  show($('#d-view'), false);
+  show($('#d-form'));
+  $('#d-name-in').focus();
+}
+function stopEdit() {
+  state.editing = false;
+  show($('#d-form'), false);
+  show($('#d-view'));
+}
+const editDirty = () =>
+  state.editing && !!state.selected &&
+  ($('#d-name-in').value.trim() !== (state.selected.name || '') || $('#d-desc-in').value.trim() !== (state.selected.description || ''));
+
+async function saveEdit() {
+  const t = state.selected;
+  if (!t) return false;
+  const name = $('#d-name-in').value.trim();
+  const description = $('#d-desc-in').value.trim();
+  const { error } = await sb.rpc('update_trip_details', { p_trip: t.id, p_name: name, p_description: description });
+  if (error) {
+    toast('Erreur : ' + error.message + (error.message.includes('function') ? ' (as-tu lancé supabase/v03.sql ?)' : ''));
+    return false;
+  }
+  if (name) t.name = name;
+  t.description = description || null;
+  state.selectedSig = tripSig(t);
+  stopEdit();
+  renderHead();
+  renderTripList();
+  if (state.catchesOn) renderCatchMap(false);
+  toast('✓ Enregistré — visible dans les applis à leur prochaine synchronisation');
+  return true;
+}
+
+// Fenêtre « Enregistrer les modifications ? » → 'save' | 'discard' | 'cancel'
+function askSave() {
+  return new Promise((resolve) => {
+    const box = $('#ask');
+    show(box);
+    box.querySelector('[data-r=save]').focus();
+    const done = (r) => {
+      show(box, false);
+      box.onclick = null;
+      document.removeEventListener('keydown', onKey, true);
+      resolve(r);
+    };
+    const onKey = (e) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        done('cancel');
+      }
+    };
+    document.addEventListener('keydown', onKey, true);
+    box.onclick = (e) => {
+      const r = e.target.dataset?.r;
+      if (r) done(r);
+      else if (e.target === box) done('cancel');
+    };
+  });
+}
+
+/** Avant de quitter la fiche : true si on peut continuer. */
+async function confirmLeaveEdit() {
+  if (!state.editing) return true;
+  if (!editDirty()) {
+    stopEdit();
+    return true;
+  }
+  const r = await askSave();
+  if (r === 'save') return saveEdit();
+  if (r === 'discard') {
+    stopEdit();
+    return true;
+  }
+  return false;
+}
+
+$('#d-edit').addEventListener('click', startEdit);
+$('#d-cancel').addEventListener('click', () => confirmLeaveEdit());
+$('#d-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  saveEdit();
+});
+$('#d-desc-in').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) saveEdit();
+});
+window.addEventListener('beforeunload', (e) => {
+  const speciesDirty = !!document.querySelector('.species-item.dirty');
+  if (editDirty() || speciesDirty || thresholdsDirty() || appFormDirty()) {
+    e.preventDefault();
+    e.returnValue = '';
+  }
+});
+
+// ------------------------------------------------------------------ onglet Appli (administrateur) : nouvelle version à installer
+const APP_FIELDS = [
+  ['latest_version', '#a-version'],
+  ['android_url', '#a-android'],
+  ['ios_url', '#a-ios'],
+  ['update_message', '#a-msg'],
+];
+function fillAppForm() {
+  const c = state.config || {};
+  for (const [k, sel] of APP_FIELDS) $(sel).value = c[k] || '';
+  $('#a-info').textContent = c.updated_at ? `Réglages modifiés pour la dernière fois le ${A.formatDateTime(Date.parse(c.updated_at))}.` : '';
+  appFormDirty();
+}
+function appFormDirty() {
+  const c = state.config || {};
+  const dirty = APP_FIELDS.some(([k, sel]) => $(sel).value.trim() !== (c[k] || ''));
+  $('#a-save').disabled = !dirty;
+  return dirty;
+}
+for (const [, sel] of APP_FIELDS) $(sel).addEventListener('input', appFormDirty);
+$('#app-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const v = $('#a-version').value.trim();
+  if (v && !/^\d+(\.\d+){0,3}$/.test(v)) return toast('Version invalide : écris par exemple 0.4.0');
+  const android = $('#a-android').value.trim();
+  const ios = $('#a-ios').value.trim();
+  if ([android, ios].some((u) => u && !/^https:\/\/\S+$/.test(u))) return toast('Les liens doivent commencer par https://');
+  if (v && !android && !ios) return toast('Ajoute le lien de téléchargement, sinon l’appli ne peut pas afficher le message.');
+  const patch = {
+    latest_version: v || null,
+    android_url: android || null,
+    ios_url: ios || null,
+    update_message: $('#a-msg').value.trim() || null,
+    updated_at: new Date().toISOString(),
+  };
+  const { data, error } = await sb.from('app_config').update(patch).eq('id', 1).select();
+  if (error) return toast('Erreur : ' + error.message);
+  if (!data?.length) return toast('Non enregistré : as-tu lancé supabase/v03.sql ? (ou ce compte n’est pas administrateur)');
+  state.config = data[0];
+  fillAppForm();
+  flash('#a-ok');
+  toast(v ? `✓ Enregistré — les applis plus anciennes que ${v} afficheront le lien` : '✓ Enregistré — plus de message de nouvelle version');
+});
+
+// ------------------------------------------------------------------ actualiser (bouton + toutes les minutes)
+let refreshing = false;
+let lastRefresh = Date.now();
+async function refresh(manual) {
+  if (refreshing || !state.user) return;
+  refreshing = true;
+  lastRefresh = Date.now();
+  $('#refresh').classList.add('spin');
+  try {
+    const sel = state.selected?.id;
+    const oldPhotos = sel ? state.photos.filter((p) => p.trip_id === sel).length : 0;
+    await loadAll();
+    if (sel && state.selected?.id === sel) {
+      const t = state.trips.find((x) => x.id === sel);
+      if (!t) {
+        state.editing = false;
+        await closeTrip();
+        toast('La sortie affichée a été supprimée.');
+      } else {
+        state.selected = t;
+        const sig = tripSig(t);
+        if (manual || sig !== state.selectedSig) {
+          // quelque chose a changé (points, photos, prises, nom…) : on redessine la fiche
+          state.selectedSig = sig;
+          const c = state.counts.get(sel);
+          if (manual || !c || c.points !== state.points.length) state.points = await fetchAllPoints(sel);
+          if (!state.editing) renderHead();
+          renderTrip(false);
+          const nPh = state.photos.filter((p) => p.trip_id === sel).length;
+          if (manual || nPh !== oldPhotos) renderPhotos(t);
+        }
+      }
+    }
+    if (state.catchesOn) {
+      state.centers = null; // de nouveaux points ont pu arriver
+      await renderCatchMap(false);
+    }
+    if (manual) toast('✓ À jour');
+  } catch (e) {
+    if (manual) toast('Erreur : ' + e.message);
+  } finally {
+    refreshing = false;
+    $('#refresh').classList.remove('spin');
+  }
+}
+$('#refresh').addEventListener('click', () => refresh(true));
+setInterval(() => {
+  if (document.visibilityState === 'visible' && Date.now() - lastRefresh > 55_000) refresh(false);
+}, 15_000);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && Date.now() - lastRefresh > 20_000) refresh(false);
+});
+
+// ------------------------------------------------------------------ carte des prises (v0.3)
+// Un rond par sortie avec des prises, au centre des zones pêchées (pêche + arrêt),
+// surface proportionnelle au poids de l'espèce choisie dans le filtre, sinon au poids total.
+const TOTAL_COLOR = '#E63946';
+const SPECIES_COLORS = ['#E63946', '#2A9D8F', '#8E44AD', '#E9A23B', '#1D3557', '#6A994E', '#D62828', '#457B9D'];
+const speciesColor = (name) => {
+  const i = state.species.findIndex((s) => s.name === name);
+  return SPECIES_COLORS[(i < 0 ? name.length : i) % SPECIES_COLORS.length];
+};
+const catchLayer = L.layerGroup();
+const catchLegend = L.control({ position: 'bottomleft' });
+catchLegend.onAdd = () => L.DomUtil.create('div', 'catch-legend');
+
+async function loadCenters() {
+  const { data, error } = await sb.rpc('trip_fishing_centers');
+  if (error) {
+    toast('Carte des prises indisponible : ' + error.message + ' (as-tu lancé supabase/v03.sql ?)');
+    return false;
+  }
+  state.centers = new Map((data || []).map((c) => [c.trip_id, c]));
+  return true;
+}
+
+async function renderCatchMap(fit) {
+  if (!state.catchesOn) return;
+  if (!state.centers && !(await loadCenters())) return;
+  catchLayer.clearLayers();
+  const sp = $('#f-species').value;
+  const species = sp && sp !== '*' ? sp : null;
+  const items = [];
+  for (const t of state.trips.filter(tripMatches)) {
+    const caught = A.cleanCatches(t.catches);
+    const shown = species ? caught.filter((c) => c.name === species) : caught;
+    const ctr = state.centers.get(t.id);
+    if (!shown.length || !ctr) continue;
+    items.push({ t, lat: ctr.lat, lon: ctr.lon, kg: A.catchWeight(caught, species), shown });
+  }
+  const maxKg = Math.max(0, ...items.map((i) => i.kg));
+  const color = species ? speciesColor(species) : TOTAL_COLOR;
+  items.sort((a, b) => b.kg - a.kg); // les petits ronds par-dessus
+  for (const it of items) {
+    const m = L.circleMarker([it.lat, it.lon], {
+      radius: A.catchRadius(it.kg, maxKg),
+      color: '#13202B',
+      weight: 1.5,
+      fillColor: color,
+      fillOpacity: it.kg > 0 ? 0.55 : 0.2,
+      dashArray: it.kg > 0 ? null : '3 3',
+    });
+    if (it.kg > 0 && items.length <= 40) m.bindTooltip(A.kgText(it.kg), { permanent: true, direction: 'center', className: 'catch-label' });
+    const t = it.t;
+    const box = document.createElement('div');
+    box.innerHTML = `<b>${escapeHtml(t.name || 'Sortie')}</b><br>@${escapeHtml(pseudoOf(t.user_id))} · ${A.formatDateTime(t.started_ms)}<br>🐟 ${escapeHtml(A.catchesSummary(it.shown))}${it.kg > 0 ? '' : ' (poids non renseigné)'}${t.description ? `<br><i>${escapeHtml(t.description)}</i>` : ''}<br>`;
+    const a = document.createElement('a');
+    a.href = '#';
+    a.textContent = 'Ouvrir la sortie';
+    a.addEventListener('click', (e) => {
+      e.preventDefault();
+      map.closePopup();
+      selectTrip(t.id);
+    });
+    box.appendChild(a);
+    m.bindPopup(box);
+    m.addTo(catchLayer);
+  }
+  const legend = catchLegend.getContainer();
+  if (legend) {
+    legend.textContent = items.length
+      ? `🐟 ${items.length} sortie(s) · surface du rond proportionnelle au poids ${species ? 'de ' + species : 'total'} · placé au centre des zones pêchées (pêche + arrêt)`
+      : '🐟 Aucune prise pour ces filtres';
+  }
+  if (fit && items.length) map.fitBounds(L.latLngBounds(items.map((i) => [i.lat, i.lon])), { padding: [70, 70], maxZoom: 12 });
+}
+
+$('#catch-toggle').addEventListener('click', async () => {
+  state.catchesOn = !state.catchesOn;
+  $('#catch-toggle').classList.toggle('on', state.catchesOn);
+  if (state.catchesOn) {
+    catchLayer.addTo(map);
+    catchLegend.addTo(map);
+    await renderCatchMap(true);
+  } else {
+    map.removeLayer(catchLayer);
+    catchLegend.remove();
+  }
 });

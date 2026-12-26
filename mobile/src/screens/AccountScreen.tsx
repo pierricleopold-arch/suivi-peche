@@ -3,12 +3,14 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { COLORS, isCloudConfigured } from '../config';
 import * as db from '../db';
-import { formatDateTime, parseNumberInput, REGIMES } from '../geo';
+import * as Updates from 'expo-updates';
+import { fmt1, formatDateTime, REGIMES } from '../geo';
 import { supabase } from '../supabase';
 import { syncAll } from '../sync';
 import { currentRegime } from '../tracking';
 import { getCachedProfile, refreshMyProfile, setMyProfile, signIn, signOut, signUp, type Profile } from '../auth';
 import { Btn, Field, KeyboardDoneBar } from '../components/ui';
+import { checkAndDownloadUpdate, installedVersion, restartToUpdate } from '../components/UpdateBanner';
 
 type Props = { dataVersion: number; onDataChanged: () => void };
 
@@ -26,7 +28,8 @@ export default function AccountScreen({ dataVersion, onDataChanged }: Props) {
   const [msg, setMsg] = useState<string | null>(null);
   const [pending, setPending] = useState(0);
   const [lastSync, setLastSync] = useState<string | null>(null);
-  const [pecheMax, setPecheMax] = useState(String(db.getThresholds().pecheMax).replace('.', ','));
+  const [updMsg, setUpdMsg] = useState<string | null>(null);
+  const [updReady, setUpdReady] = useState(false);
 
   const refresh = useCallback(() => {
     setPending(db.countUnsynced());
@@ -84,15 +87,15 @@ export default function AccountScreen({ dataVersion, onDataChanged }: Props) {
       },
     ]);
 
-  const savePecheMax = () => {
-    const v = parseNumberInput(pecheMax);
-    if (v == null || v < 2 || v > 30) {
-      Alert.alert('Valeur invalide', 'Mets une vitesse entre 2 et 30 nœuds.');
-      setPecheMax(String(db.getThresholds().pecheMax).replace('.', ','));
-      return;
+  const checkUpdate = async () => {
+    setUpdMsg('Recherche…');
+    try {
+      const ready = await checkAndDownloadUpdate();
+      setUpdReady(ready);
+      setUpdMsg(ready ? 'Mise à jour téléchargée.' : Updates.isEnabled ? "L'appli est à jour." : 'Mises à jour indisponibles dans cette version de test.');
+    } catch (e) {
+      setUpdMsg(`Impossible de vérifier : ${String((e as Error).message ?? e)}`);
     }
-    db.setPecheMax(v);
-    onDataChanged();
   };
 
   const regime = currentRegime();
@@ -193,18 +196,25 @@ export default function AccountScreen({ dataVersion, onDataChanged }: Props) {
       )}
 
       <View style={styles.card}>
-        <Text style={styles.h}>Réglages</Text>
-        <Text style={styles.label}>Vitesse maximale en pêche (nœuds)</Text>
-        <Field value={pecheMax} onChangeText={setPecheMax} onEndEditing={savePecheMax} keyboardType="decimal-pad" style={{ width: 110 }} />
+        <Text style={styles.h}>Version de l'appli</Text>
+        <Text style={styles.p}>Version {Updates.runtimeVersion ? installedVersion() : 'de développement'}</Text>
         <Text style={styles.small}>
-          Au-dessus, le bateau est considéré « en route ». Par défaut 8 nd (traîne au large). Sert aux couleurs de la trace, au récap et au
-          réglage du GPS.
+          {Updates.isEmbeddedLaunch || !Updates.createdAt
+            ? "Version d'origine de l'APK (aucune mise à jour à distance installée)."
+            : `Mise à jour installée : ${formatDateTime(Updates.createdAt.getTime())}`}
         </Text>
+        <Btn label="Rechercher une mise à jour" outline onPress={checkUpdate} style={{ marginTop: 10 }} />
+        {updMsg && <Text style={styles.p}>{updMsg}</Text>}
+        {updReady && <Btn label="Redémarrer pour l'installer" color={COLORS.start} onPress={() => restartToUpdate()} style={{ marginTop: 8 }} />}
+        <Text style={styles.small}>Les mises à jour arrivent toutes seules : un bandeau vert propose alors de redémarrer.</Text>
       </View>
 
       <View style={styles.card}>
         <Text style={styles.h}>GPS et batterie</Text>
         <Text style={styles.p}>Mode GPS actuel : {regime ? REGIMES[regime].label : 'aucune sortie en cours'}</Text>
+        <Text style={styles.p}>
+          Seuils (réglés par l'administrateur) : arrêt &lt; {fmt1(db.getThresholds().arretMax)} nd · pêche ≤ {fmt1(db.getThresholds().pecheMax)} nd · route au-delà
+        </Text>
         <Text style={styles.small}>
           Le GPS lit la position au plus toutes les 15 s. L'appli ne garde un point qu'à chaque changement de direction (et au moins toutes
           les 3 min en pêche, 5 min en route), donc très peu de points en ligne droite.{'\n\n'}

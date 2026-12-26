@@ -1,6 +1,81 @@
-# Suivi pêche (prototype v0.2)
+# Suivi pêche (prototype v0.3)
 
-## Mettre à jour depuis la v0.1 (à faire dans cet ordre)
+## Mettre à jour depuis la v0.2 (à faire dans cet ordre)
+
+1. **Base de données** : Supabase → **SQL Editor** → nouvelle requête → colle tout `supabase/v03.sql` → **Run**.
+   Le résultat doit afficher « Mise à jour v0.3 OK ». Le script ne touche pas aux sorties déjà enregistrées.
+2. **Fichiers** : ouvre le zip, **entre dans son dossier `suivi-peche`**, sélectionne tout ce qu'il contient (`docs`, `mobile`,
+   `supabase`, `README.md`…) et colle-le dans `C:\Dev\suivi-peche` en choisissant **Remplacer les fichiers** (pas de dossier
+   `suivi-peche` dans `suivi-peche`). Ne supprime pas le dossier caché `.git`, sinon GitHub Desktop ne reconnaît plus le dépôt.
+   `mobile/.env` et `docs/config.js` sont déjà remplis.
+3. **Appli : une dernière installation à la main.** Le module de mise à jour automatique doit être dans l'APK, donc il faut
+   recompiler une fois. Dans cmd :
+   ```
+   cd C:\Dev\suivi-peche\mobile
+   npm install --fetch-retries=5
+   set EAS_NO_VCS=1
+   npx eas-cli@latest build --platform android --profile preview
+   ```
+   Installe l'APK **par-dessus** l'ancien : les sorties déjà sur le téléphone sont conservées. Pour l'iPhone : même chose avec
+   `--platform ios`.
+4. **Site** : GitHub Desktop → Commit → **Push origin**. Adresse : https://pierricleopold-arch.github.io/suivi-peche/ (si
+   l'ancienne version s'affiche encore au bout de 2 minutes : Ctrl + F5).
+
+## Les prochaines mises à jour : automatiques
+
+Quand je te donne une nouvelle version qui ne change que le code de l'appli (le cas le plus courant), plus besoin d'APK :
+```
+cd C:\Dev\suivi-peche\mobile
+set EAS_NO_VCS=1
+npx eas-cli@latest update --channel preview --message "ce qui change"
+```
+- Les téléphones la téléchargent tout seuls en arrière-plan, à l'ouverture de l'appli.
+- Un **bandeau vert « Mise à jour prête »** propose alors de redémarrer (2 secondes). Sinon, elle s'installe au prochain lancement.
+- **Jamais pendant une sortie** : pendant un enregistrement, le bandeau n'apparaît pas.
+- Onglet **Compte → Version de l'appli** : version installée et bouton « Rechercher une mise à jour ».
+
+**Quand faut-il quand même un nouvel APK ?** Quand une version ajoute un module natif (nouvelle permission, nouveau module
+Expo, icône…). Je te le dirai à chaque fois. Dans ce cas :
+1. augmente `"version"` dans `mobile/app.json` (par exemple `0.4.0`), puis lance le `build` comme à l'étape 3 ;
+2. sur expo.dev → ton projet → **Builds** → le nouveau build : copie le lien de téléchargement de l'APK ;
+3. sur le site, onglet **Appli** : version `0.4.0` + le lien → **✓ Valider**.
+
+Les membres qui ont une version plus ancienne voient alors un **bandeau bleu « Nouvelle version »** avec un bouton
+Télécharger. Une mise à jour automatique ne va qu'aux APK de la même version, donc un ancien APK ne reçoit jamais un code
+qu'il ne saurait pas faire tourner.
+
+## Nouveautés v0.3
+- **Bouton « ✓ Valider »** en bas de la fiche d'une sortie (nom, description, prises), avec « ✓ Enregistré » quand c'est fait.
+  Si on ferme la fiche (✕, bouton retour, « Voir sur la carte », « Partager ») sans avoir validé, l'appli demande
+  « Enregistrer les modifications ? » : Enregistrer / Ne pas enregistrer / Annuler. Les photos, elles, sont enregistrées dès
+  qu'on les ajoute.
+- **Nom et description** : modifiables dans l'appli et sur le site (bouton **✎ Modifier** dans la fiche). La description est
+  visible par tous ceux qui voient la sortie. Si le nom est modifié des deux côtés, la modification **la plus récente** gagne.
+- **Indicateur d'envoi** dans la fiche : « ☁︎ Tout est en ligne », « ⏳ Envoi en cours… » ou « ⏳ À envoyer : 2 photos… »
+  avec un bouton **Envoyer maintenant**. L'envoi part tout de suite après « Valider » ou l'ajout d'une photo (s'il y a du
+  réseau). Sur chaque photo : ☁︎ = en ligne, ⏳ = pas encore envoyée.
+- **Site : envoi incomplet visible.** Une sortie dont les photos ou les points ne sont pas encore tous arrivés porte un badge
+  « ⏳ envoi incomplet (2/3 photos) ». Il disparaît tout seul quand le téléphone a fini d'envoyer.
+- **Site : ↻ Actualiser** en haut, et actualisation automatique toutes les minutes (la sortie ouverte reste ouverte).
+- **Seuils pêche / route** : réglés **uniquement sur le site** (en haut de la page, puis **✓ Valider**). Ce sont les mêmes pour
+  tout le monde. Les applis les reçoivent à leur prochaine synchronisation, et l'onglet Compte affiche les valeurs utilisées.
+- **GPS désactivé ou position refusée** : en appuyant sur « Démarrer la sortie », l'appli propose de l'activer (sur Android, la
+  fenêtre « Activer la localisation » s'ouvre sans quitter l'appli) au lieu d'afficher « impossible ». Si tu passes par les
+  réglages, la sortie démarre toute seule à ton retour dans l'appli. Pareil pour « Marquer un point ».
+- **Carte des prises** (appli : bouton **🐟 Prises** sur la carte, puis choix de l'espèce ; site : bouton **🐟 Carte des
+  prises**, l'espèce se choisit dans le filtre des prises) :
+  - un rond par sortie, placé au **barycentre des zones pêchées** : moyenne des positions pondérée par le temps passé en pêche
+    et à l'arrêt (vitesse sous le seuil pêche) ;
+  - **surface du rond proportionnelle au poids** de l'espèce choisie, sinon au poids total ;
+  - toucher un rond affiche le détail, avec « Ouvrir la sortie » ;
+  - une sortie avec des prises mais sans poids apparaît en petit rond en pointillés.
+- **Site, onglet Espèces** : pour renommer, modifie le nom puis **✓ Valider** (ou Entrée). « ✓ Enregistré » s'affiche à chaque
+  changement.
+- **Site, onglet Appli** : version de l'APK à installer, lien de téléchargement et message (voir plus haut).
+
+---
+
+## Historique : passage de la v0.1 à la v0.2
 
 1. **Base de données** : Supabase → **SQL Editor** → nouvelle requête → colle tout `supabase/v02.sql` → **Run**.
    Le résultat doit afficher « Mise à jour v0.2 OK ». Ce script ajoute les pseudos, les espèces, les prises, les photos et le partage
@@ -48,7 +123,7 @@ Supabase a besoin d'une adresse e-mail pour chaque compte. L'appli fabrique donc
   - pseudos sur chaque sortie ;
   - fiche avec ✕ (ou la touche Échap), prises, photos (clic pour agrandir) et point le plus loin ;
   - onglets **Membres** (avec les numéros) et **Espèces**.
-- **Vitesse max en pêche réglable** (8 nd par défaut, pour la traîne au large) : dans l'appli (Compte → Réglages) et en haut du site.
+- **Vitesse max en pêche réglable** (8 nd par défaut, pour la traîne au large). Depuis la v0.3, elle se règle uniquement en haut du site.
 
 ---
 
@@ -60,7 +135,7 @@ Ce prototype contient une appli téléphone (iPhone et Android) qui enregistre l
 |---|---|
 | `mobile/` | L'appli téléphone (Expo / React Native), un seul code pour iPhone et Android |
 | `docs/` | Le site de consultation sur ordinateur (le nom `docs` est imposé par GitHub Pages) |
-| `supabase/schema.sql` + `supabase/v02.sql` | La base de données en ligne et ses règles de sécurité (nouveau projet : lancer `schema.sql`, puis `v02.sql`, puis `admin.sql`) |
+| `supabase/schema.sql`, `v02.sql`, `v03.sql` | La base de données en ligne et ses règles de sécurité (nouveau projet : lancer `schema.sql`, puis `v02.sql`, puis `admin.sql`, puis `v03.sql`) |
 
 ## Ce que faisait déjà la v0.1
 
